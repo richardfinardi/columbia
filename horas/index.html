@@ -13,7 +13,7 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
   <script src="https://unpkg.com/lucide@latest" defer></script>
   <link rel="stylesheet" href="./horas.css?v=20261124-extras-grafico2">
-  <script src="./horas.js?v=20261124-extras-grafico2" defer></script>
+  <script src="./horas.js?v=20261201-export-apontafacil1" defer></script>
 </head>
 <body>
   <div id="accessGate" class="access-gate"><div class="loader"></div><strong>Validando acesso ao fechamento de horas...</strong></div>
@@ -172,10 +172,10 @@
               <h3>Conciliação Aponta Fácil × GRV</h3>
               <p id="auditSummary">Identificando funcionários que não foram relacionados aos apontamentos do período...</p>
             </div>
-            <button data-export="auditoria" class="btn export">Exportar divergências</button>
+            <div class="table-tools"><button id="exportApontaFacil" type="button" class="btn export" title="Exportar dados originais do Aponta Fácil por funcionário e competência">Exportar Aponta Fácil</button><button data-export="auditoria" class="btn export">Exportar divergências</button></div>
           </div>
           <div class="table-scroll"><table id="table-auditoria"></table></div>
-          <p class="table-foot">Estas horas não entram automaticamente no cálculo. A inclusão depende da validação da regra de rateio do Power BI.</p>
+          <p class="table-foot">O Excel do Aponta Fácil apresenta os totais originais por funcionário e competência (sem rateio por setor). Filtros do GRV podem restringir os funcionários exportados. Campos não retornados pelo endpoint ficam em branco.</p>
         </div>
       </section>
       <section class="view" id="view-metas" hidden>
