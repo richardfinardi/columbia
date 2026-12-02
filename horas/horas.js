@@ -670,6 +670,50 @@ function renderDetails(rows){
  $("detailCount").textContent=filtered.length>1500? "Exibindo 1.500 de "+filtered.length+" registros. A exportação inclui todos.":filtered.length+" registros no detalhamento.";
  return ds;
 }
+// Aponta Fácil sem rateio por setor/máquina: só período e pessoa filtram os valores originais.
+function rowsApontaFacilToExport(){
+ const months=new Set(selectedMonths());
+ return state.available.filter(a=>months.has(a.period)
+  &&(!filterValues.employeeFilter.size||filterValues.employeeFilter.has(idOf(a))))
+  .slice().sort((a,b)=>a.period.localeCompare(b.period)||String(a.employee).localeCompare(String(b.employee),"pt-BR"));
+}
+function exportApontaFacil(){
+ if(!window.XLSX)return warning("Biblioteca Excel indisponível.","error");
+ const periods=selectedMonths();
+ if(periods.length>24)return warning("Selecione até 24 meses para exportar.");
+ if(!periods.length||periods.some(p=>!state.availabilityCache.has(p)))
+  return warning("Há meses ainda não carregados do Aponta Fácil. Aguarde a atualização ou reduza o período.");
+ const records=rowsApontaFacilToExport();
+ if(!records.length)return warning("Não há funcionários para exportar com estes filtros.");
+ if(records.some(a=>!a.hasEventDetails))
+  return warning("O backend ainda não disponibiliza os eventos detalhados. Aplique a atualização do servidor e recarregue a página.","error");
+ const headers=["Competência","Código","Nome","Total de horas extras","Hora extra 50%","Hora extra 100%",
+  "Falta (horas)","Atrasos no dia","Adicional noturno","Horas normais trabalhadas","Cargo","Disponíveis"];
+ const v=x=>Number.isFinite(Number(x))?Number(x):0;
+ const rows=records.map(r=>[r.period,String(r.employeeCode||""),String(r.employee||""),
+  v(r.extra),v(r.extra50),v(r.extra100),v(r.absences),v(r.delays),v(r.night),v(r.normal),r.role||"",v(r.available)]);
+ const cols=[3,4,5,6,7,8,9,11],total=headers.map(()=>"");
+ total[2]="TOTAL";for(const i of cols)total[i]=Math.round(rows.reduce((s,r)=>s+r[i],0)*100)/100;
+ const book=XLSX.utils.book_new(),sheet=XLSX.utils.aoa_to_sheet([headers,...rows,total]);
+ sheet["!cols"]=[{wch:14},{wch:11},{wch:43},{wch:22},{wch:19},{wch:19},{wch:18},{wch:18},{wch:19},{wch:26},{wch:41},{wch:18}];
+ sheet["!autofilter"]={ref:"A1:L"+(rows.length+1)};
+ for(let i=1;i<=rows.length+1;i++)for(const j of cols){
+  const cell=sheet[XLSX.utils.encode_cell({r:i,c:j})];if(cell&&cell.t==="n")cell.z="#,##0.00";
+ }
+ XLSX.utils.book_append_sheet(book,sheet,"Horas Aponta Fácil");
+ const info=XLSX.utils.aoa_to_sheet([
+  ["Fonte","Aponta Fácil, cargo complementado pela TFUNCION do CPS"],
+  ["Período",periods.join(", ")],["Registros",records.length],
+  ["Gerado em",new Date().toLocaleString("pt-BR")],
+  ["Filtro","Ano, mês e funcionário. Segmento, setor, máquina e serviço são do GRV e não filtram este arquivo."],
+  ["Cálculo","Disponíveis = horas normais + total de extras; extras 50%/100% já estão incluídas no total."],
+  ["ÁREA FABRIL/ADM","Não disponibilizada pela integração, portanto não incluída."],
+  ["Modo do cartão","Exportação sempre usa os totais originais, independentemente do botão Com/Sem extra."]
+ ]);
+ info["!cols"]=[{wch:22},{wch:110}];XLSX.utils.book_append_sheet(book,info,"Informações");
+ const suffix=periods.length===1?periods[0]:new Date().toISOString().slice(0,10);
+ XLSX.writeFile(book,"Columbia_ApontaFacil_Horas_"+suffix+".xlsx");
+}
 function renderAudit(){
  const months=new Set(selectedMonths());
  const grvKeys=new Set(state.rows.filter(r=>months.has(ymonth(r))).map(r=>ymonth(r)+"|"+idOf(r)));
@@ -895,6 +939,7 @@ function init(){
   void syncAvailability({refreshCurrent:false});
  });
  $("detailSearch").addEventListener("input",renderAll);
+ document.querySelectorAll("[data-export-aponta]").forEach(btn=>btn.addEventListener("click",exportApontaFacil));
  document.querySelectorAll(".tab").forEach(btn=>btn.addEventListener("click",()=>{
   state.selected=btn.dataset.view;document.querySelectorAll(".tab").forEach(t=>{t.classList.toggle("active",t===btn);t.setAttribute("aria-selected",t===btn?"true":"false")});
   document.querySelectorAll(".view").forEach(v=>v.hidden=v.id!=="view-"+state.selected);
