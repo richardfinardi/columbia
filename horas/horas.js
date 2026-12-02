@@ -8,13 +8,13 @@ const APONTAMENTOS=BASE+"/custos_apontamento";
 const DISPONIVEIS=BASE+"/horas_disponiveis";
 const META_SHEET="https://docs.google.com/spreadsheets/d/1zUhza1A-dpdw2pnqXjKr_HAYHW0nEVi4QZFa_UMI_S8/gviz/tq?tqx=out:json&sheet=META_PRODUTIVIDADE";
 const TOKEN_KEY="columbia_analista_token";
-const HOURS_CACHE_KEY="columbia_horas_apontafacil_mensal_v5";
+const HOURS_CACHE_KEY="columbia_horas_apontafacil_mensal_v6";
 const CACHE_LIMIT=48;
 function currentPeriod(){const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")}
 function loadAvailableCache(){
  try{
   const saved=JSON.parse(localStorage.getItem(HOURS_CACHE_KEY)||"{}");
-  if(!saved||saved.version!==5||!saved.months||typeof saved.months!=="object")return;
+  if(!saved||saved.version!==6||!saved.months||typeof saved.months!=="object")return;
   const cutoff=new Date().getFullYear()-4;
   for(const [period,values] of Object.entries(saved.months)){
    if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(period)||Number(period.slice(0,4))<cutoff||!Array.isArray(values))continue;
@@ -27,7 +27,7 @@ function loadAvailableCache(){
 function saveAvailableCache(){
  try{
   const months=Object.fromEntries([...state.availabilityCache.entries()].sort(([a],[b])=>b.localeCompare(a)).slice(0,CACHE_LIMIT));
-  localStorage.setItem(HOURS_CACHE_KEY,JSON.stringify({version:5,months}));
+  localStorage.setItem(HOURS_CACHE_KEY,JSON.stringify({version:6,months}));
  }catch(_){}
 }
 const now=new Date();
@@ -191,7 +191,16 @@ function normalizeAvailable(r){
   employee:clean(pick(m,["nome","funcionario","colaborador","nome_funcionario"])),
   employeeCode:code(pick(m,["codigo","cod_funcionario","matricula","cod_colaborador","id_funcionario"])),
   available:Math.max(0,available??0),normal:hasSplit?Math.max(0,normal??0):null,
-  extra:hasSplit?Math.max(0,extra??0):null,hasSplit};
+  extra:hasSplit?Math.max(0,extra??0):null,hasSplit,
+  // O backend preserva o cargo CPS e a quebra real de eventos do Aponta Fácil.
+  extra50:nPick(m,["horas_extras_50"]),
+  extra100:nPick(m,["horas_extras_100"]),
+  absences:nPick(m,["faltas_horas"]),
+  delays:nPick(m,["atrasos_no_dia"]),
+  night:nPick(m,["adicional_noturno"]),
+  role:clean(pick(m,["cargo"])||""),
+  hasEventDetails:["horas_extras_50","horas_extras_100","faltas_horas","atrasos_no_dia","adicional_noturno"].every(k=>Object.prototype.hasOwnProperty.call(m,key(k)))
+ };
 }
 function normalizeMetas(rows){
  return rows.map(r=>{let m=entry(r);
