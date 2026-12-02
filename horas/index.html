@@ -13,7 +13,7 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
   <script src="https://unpkg.com/lucide@latest" defer></script>
   <link rel="stylesheet" href="./horas.css?v=20261124-extras-grafico2">
-  <script src="./horas.js?v=20261124-extras-grafico2" defer></script>
+  <script src="./horas.js?v=20261202-apontafacil-detalhado1" defer></script>
 </head>
 <body>
   <div id="accessGate" class="access-gate"><div class="loader"></div><strong>Validando acesso ao fechamento de horas...</strong></div>
@@ -163,7 +163,7 @@
         <div class="card chart-card wide"><h3>Maiores horas de parada por máquina</h3><div class="canvas-wrap"><canvas id="machineChart"></canvas></div></div>
       </section>
       <section class="view" id="view-funcionarios" hidden>
-        <div class="card table-card"><div class="table-head"><div><h3>Resultado por funcionário</h3><p>Horas disponíveis proporcionais aos apontamentos de cada pessoa</p></div><button data-export="funcionarios" class="btn export">Exportar Excel</button></div><div class="table-scroll"><table id="table-funcionarios"></table></div></div>
+        <div class="card table-card"><div class="table-head"><div><h3>Resultado por funcionário</h3><p>Horas disponíveis proporcionais aos apontamentos de cada pessoa</p></div><div class="table-tools"><button type="button" data-export-aponta class="btn export">Exportar Aponta Fácil</button><button data-export="funcionarios" class="btn export">Exportar Excel</button></div></div><div class="table-scroll"><table id="table-funcionarios"></table></div></div>
       </section>
       <section class="view" id="view-auditoria" hidden>
         <div class="card table-card">
@@ -172,7 +172,7 @@
               <h3>Conciliação Aponta Fácil × GRV</h3>
               <p id="auditSummary">Identificando funcionários que não foram relacionados aos apontamentos do período...</p>
             </div>
-            <button data-export="auditoria" class="btn export">Exportar divergências</button>
+            <div class="table-tools"><button type="button" data-export-aponta class="btn export">Exportar Aponta Fácil</button><button data-export="auditoria" class="btn export">Exportar divergências</button></div>
           </div>
           <div class="table-scroll"><table id="table-auditoria"></table></div>
           <p class="table-foot">Estas horas não entram automaticamente no cálculo. A inclusão depende da validação da regra de rateio do Power BI.</p>
