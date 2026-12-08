@@ -129,7 +129,7 @@
         if(![0,1,'0','1',true,false].includes(p.u_gestor))throw new Error('a API não informou o perfil gestor.');
         const gestor=Number(p.u_gestor)===1;
         if(localStorage.getItem(TOKEN_KEY)!==token)return;
-        document.getElementById('cardSales').classList.toggle('hidden',!gestor && Number(p.u_sales)!==1);
+        document.getElementById('cardSales').classList.toggle('hidden',Number(p.u_sales)!==1);
         link.classList.toggle('hidden',!gestor);
         link.classList.toggle('inline-flex',gestor);
       }catch(e){
