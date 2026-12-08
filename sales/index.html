@@ -246,7 +246,19 @@ $('body').innerHTML=chartPanel('chart1',titles[active][1],true)+tablePanel(title
 if(rows.length)chart('chart1','bar',rows.map(r=>r.name+' '+r.year),[{label:'TARGET',data:rows.map(r=>r.target),backgroundColor:'#e6743e'},{label:'SALES',data:rows.map(r=>r.sales),backgroundColor:'#118dff'}]);else $('chart1').parentElement.innerHTML='<div class="empty-chart">Nenhuma meta encontrada na seleção</div>';
 }
 
-function split(a){const cmi=[],cmb=[],valid=false;let rows=monthly(a).map(([m,v])=>({month:monthName(m),cmi:valid?total(v.filter(r=>cmi.includes(val(r.classificacao)))):null,cmb:valid?total(v.filter(r=>cmb.includes(val(r.classificacao)))):null}));let foot=valid?{month:'Total',cmi:rows.reduce((s,r)=>s+r.cmi,0),cmb:rows.reduce((s,r)=>s+r.cmb,0)}:null;$('body').innerHTML=(!valid?'<div class="notice">Classificação CMI/CMB aguardando regra original.</div>':'')+tablePanel('Segregated Orders',[['month','MONTH/YEAR'],['cmi','CMI','money'],['cmb','CMB','money']],rows,{foot})+chartPanel('chart2','Segment');if(valid)chart('chart2','pie',['CMI','CMB'],[{data:[foot.cmi,foot.cmb],backgroundColor:colors.slice(0,2)}]);else $('chart2').parentElement.innerHTML='<div class="empty-chart">Aguardando regra CMI/CMB</div>'}
+function partsSplit(v){
+const parts=v.filter(r=>GOAL_RULES.parts.segments.includes(norm(r.classificacao)));
+const sales=total(parts),cmi=total(parts.filter(r=>norm(r.nivel)==='IMPORTADA'));
+return {cmi,cmb:sales-cmi};
+}
+function split(a){
+const rows=monthly(a).map(([m,v])=>({month:monthName(m),...partsSplit(v)}));
+const foot={month:'Total',...partsSplit(a)};
+$('body').innerHTML=tablePanel('Segregated Orders',[['month','MONTH/YEAR'],['cmi','CMI','money'],['cmb','CMB','money']],rows,{foot})+chartPanel('chart2','Segment');
+if(foot.cmi>=0&&foot.cmb>=0&&(foot.cmi+foot.cmb)>0)chart('chart2','pie',['CMB','CMI'],[{data:[foot.cmb,foot.cmi],backgroundColor:['#118dff','#12239e']}]);
+else $('chart2').parentElement.innerHTML='<div class="empty-chart">'+(foot.cmi<0||foot.cmb<0?'Valores negativos não representáveis em gráfico de pizza.':'Nenhuma venda de peças no período.')+'</div>';
+}
+
 function customerMetrics(v,currentYear){
 const approvals=v.map(r=>text(r.dt_aprovacao).slice(0,10)).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
 const saleDates=v.map(r=>text(r.data).slice(0,10)).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
