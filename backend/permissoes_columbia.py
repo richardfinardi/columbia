@@ -6,7 +6,8 @@ Instalar: from permissoes_columbia import router as permissoes_router
 import logging
 import os
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from starlette.concurrency import run_in_threadpool
@@ -29,6 +30,7 @@ CAMPOS = (
     "u_pcp",
     "u_vendedor",
     "u_horas",
+    "u_sales",
     "u_gestor",
 )
 COLUNAS = ", ".join(c.upper() for c in CAMPOS)
@@ -72,6 +74,47 @@ def _consulta_gestor(nome):
         conn.close()
 
 
+def _consulta_sales(nome):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT U_SALES FROM CSENHA WHERE {FILTRO_ATIVO} "
+            f"AND UPPER(TRIM(NOME)) = {PARAM}", (nome,)
+        )
+        rows = cur.fetchall()
+        cur.close()
+        return len(rows) == 1 and flag(rows[0][0]) == 1
+    finally:
+        conn.close()
+
+
+async def proteger_sales(request: Request, call_next):
+    """Valida JWT e U_SALES atual antes de executar a rota de dados."""
+    caminho = request.scope.get("path", "").rstrip("/")
+    if request.method == "OPTIONS" or caminho not in ("/sales", "/producao/sales"):
+        return await call_next(request)
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    try:
+        if scheme.lower() != "bearer" or not token.strip():
+            raise HTTPException(401, "Sessao nao informada. Entre novamente.")
+        nome = usuario_do_token(HTTPAuthorizationCredentials(
+            scheme="Bearer", credentials=token.strip()
+        ))
+        if not await run_in_threadpool(_consulta_sales, nome):
+            raise HTTPException(403, "Acesso restrito a CSENHA.U_SALES = 1.")
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
+                            headers={"Cache-Control": "no-store"})
+    except Exception:
+        _log.exception("Falha ao consultar U_SALES")
+        return JSONResponse({"detail": "Nao foi possivel validar U_SALES."},
+                            status_code=503, headers={"Cache-Control": "no-store"})
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 async def _exigir_gestor(
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
 ):
@@ -94,10 +137,11 @@ async def permissao_gestor_atual(
     nome = usuario_do_token(credentials)
     try:
         gestor = await run_in_threadpool(_consulta_gestor, nome)
+        sales = await run_in_threadpool(_consulta_sales, nome)
     except Exception:
         _log.exception("Falha ao consultar perfil gestor")
         raise HTTPException(503, "Nao foi possivel consultar seu perfil de acesso.")
-    return {"usuario": nome, "u_gestor": 1 if gestor else 0}
+    return {"usuario": nome, "u_gestor": 1 if gestor else 0, "u_sales": 1 if sales else 0}
 
 
 def _listar_usuarios():
