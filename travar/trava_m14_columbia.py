@@ -1,0 +1,202 @@
+"""Trava temporaria do modulo M14 do CPS. PostgreSQL; nao executa DDL ao importar."""
+import hashlib
+import hmac
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.responses import JSONResponse
+from conexao import get_conn
+
+router = APIRouter(tags=["Trava M14 Columbia"])
+LOG = logging.getLogger("columbia.trava_m14")
+SECRET = Path(__file__).resolve().with_name("trava_m14.secret.json")
+STATE = "public.rf_columbia_trava_m14"
+ALLOWED = "btrim(acao::text) IN ('10','20','30')"
+FILTER = "cod_modulo = 'M14'"
+ORIGINS = {"https://consultoriarf.net", "https://www.consultoriarf.net"}
+_guard = threading.Lock()
+_failures = []
+ITERATIONS = 600000
+
+def _authenticate(request, payload):
+    origin = request.headers.get("origin")
+    if origin and origin not in ORIGINS:
+        raise HTTPException(403, "Origem nao autorizada.")
+    password = payload.get("senha") if isinstance(payload, dict) else None
+    with _guard:
+        now = time.monotonic()
+        _failures[:] = [t for t in _failures if now - t < 60]
+        if len(_failures) >= 5:
+            raise HTTPException(429, "Muitas tentativas. Aguarde 60 segundos.")
+        try:
+            cfg = json.loads(SECRET.read_text(encoding="utf-8"))
+            salt = bytes.fromhex(cfg["salt"])
+            expected = bytes.fromhex(cfg["hash"])
+            if len(salt) != 32 or len(expected) != 32:
+                raise ValueError("Invalid configuration")
+        except (OSError, ValueError, KeyError, TypeError):
+            raise HTTPException(503, "Senha administrativa ainda nao configurada.")
+        valid = False
+        if isinstance(password, str) and len(password) == 20:
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS)
+            valid = hmac.compare_digest(actual, expected)
+        if not valid:
+            _failures.append(now)
+            raise HTTPException(401, "Senha incorreta.")
+        _failures.clear()
+
+def _snapshot(cur):
+    cur.execute(f"""
+        SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]'::jsonb)::text
+        FROM cniveis_modulos t WHERE {FILTER}
+    """)
+    return cur.fetchone()[0]
+
+def _existing(cur):
+    cur.execute("SELECT to_regclass(%s)", (STATE,))
+    if cur.fetchone()[0] is None:
+        return None
+    cur.execute(f"""
+        SELECT id, travado_em, jsonb_array_length(original),
+               jsonb_array_length(removidas), esperado::text, original::text
+        FROM {STATE} WHERE destravado_em IS NULL ORDER BY id DESC LIMIT 1
+    """)
+    return cur.fetchone()
+
+def _counts(cur):
+    cur.execute(f"""
+        SELECT count(*), count(*) FILTER (WHERE {ALLOWED}),
+               count(*) FILTER (WHERE acao IS NULL OR btrim(acao::text) !~ '^[0-9]+$')
+        FROM cniveis_modulos WHERE {FILTER}
+    """)
+    total, allowed, invalid = cur.fetchone()
+    return int(total), int(allowed), int(invalid)
+
+def _status(cur):
+    active = _existing(cur)
+    total, allowed, invalid = _counts(cur)
+    drift = bool(active and _snapshot(cur) != active[4])
+    return {
+        "travado": active is not None,
+        "travado_em": active[1].isoformat() if active else None,
+        "registros_originais": int(active[2]) if active else total,
+        "registros_removidos": int(active[3]) if active else total - allowed,
+        "registros_atuais": total,
+        "acoes_fora": total - allowed,
+        "formato_invalido": invalid > 0,
+        "divergencia": drift,
+    }
+
+def _create_state(cur):
+    cur.execute(f"""
+        CREATE TABLE IF NOT EXISTS {STATE} (
+            id bigserial PRIMARY KEY,
+            travado_em timestamptz NOT NULL DEFAULT clock_timestamp(),
+            destravado_em timestamptz,
+            original jsonb NOT NULL,
+            esperado jsonb NOT NULL,
+            removidas jsonb NOT NULL
+        )
+    """)
+    cur.execute(f"""
+        CREATE UNIQUE INDEX IF NOT EXISTS rf_columbia_m14_uma_trava
+        ON {STATE} ((1)) WHERE destravado_em IS NULL
+    """)
+
+def _lock(cur):
+    if _existing(cur):
+        raise HTTPException(409, "M14 ja esta travado. Atualize a tela.")
+    total, allowed, invalid = _counts(cur)
+    if not total:
+        raise HTTPException(409, "Nenhum registro M14 encontrado.")
+    if invalid:
+        raise HTTPException(409, "Formato de ACAO inesperado. Nenhuma alteracao executada.")
+    _create_state(cur)
+    cur.execute(f"""
+        INSERT INTO {STATE} (original, esperado, removidas)
+        SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]'::jsonb),
+               COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))
+                        FILTER (WHERE {ALLOWED}), '[]'::jsonb),
+               COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))
+                        FILTER (WHERE NOT ({ALLOWED})), '[]'::jsonb)
+        FROM cniveis_modulos t WHERE {FILTER}
+    """)
+    active = _existing(cur)
+    cur.execute(f"DELETE FROM cniveis_modulos WHERE {FILTER} AND NOT ({ALLOWED})")
+    if cur.rowcount != total - allowed or _snapshot(cur) != active[4]:
+        raise HTTPException(409, "Validacao da trava falhou. Operacao revertida.")
+    LOG.info("M14: trava id=%s, registros removidos=%s", active[0], active[3])
+
+def _unlock(cur):
+    active = _existing(cur)
+    if not active:
+        raise HTTPException(409, "Nao existe trava ativa.")
+    if _snapshot(cur) != active[4]:
+        raise HTTPException(409, "M14 foi alterado fora da ferramenta. Backup preservado; restauracao bloqueada para nao sobrescrever alteracoes.")
+    # Colunas reais da tabela, incluindo identidade; colunas geradas sao recalculadas.
+    cur.execute("""
+        SELECT attname FROM pg_attribute
+        WHERE attrelid = 'cniveis_modulos'::regclass AND attnum > 0
+          AND NOT attisdropped AND attgenerated = ''
+        ORDER BY attnum
+    """)
+    cols = ", ".join('"' + r[0].replace('"', '""') + '"' for r in cur.fetchall())
+    if not cols:
+        raise HTTPException(409, "Estrutura da tabela nao reconhecida.")
+    cur.execute(f"""
+        INSERT INTO cniveis_modulos ({cols}) OVERRIDING SYSTEM VALUE
+        SELECT {cols}
+        FROM jsonb_populate_recordset(NULL::cniveis_modulos,
+             (SELECT removidas FROM {STATE} WHERE id = %s))
+    """, (active[0],))
+    if cur.rowcount != active[3] or _snapshot(cur) != active[5]:
+        raise HTTPException(409, "Restauracao nao corresponde ao backup. Operacao revertida.")
+    cur.execute(f"UPDATE {STATE} SET destravado_em = clock_timestamp() WHERE id = %s", (active[0],))
+    LOG.info("M14: restaurado id=%s, registros=%s", active[0], active[3])
+
+def _execute(operation):
+    conn = None
+    try:
+        conn = get_conn()
+        conn.autocommit = False
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout = '5s'")
+            cur.execute("SET LOCAL statement_timeout = '30s'")
+            # A mesma trava serializa operacoes entre processos e impede escrita
+            # concorrente na tabela ate o commit. Nao ha trava durante o recesso.
+            cur.execute("LOCK TABLE cniveis_modulos IN SHARE ROW EXCLUSIVE MODE")
+            if operation == "travar":
+                _lock(cur)
+            elif operation == "destravar":
+                _unlock(cur)
+            result = _status(cur)
+        if operation == "status":
+            conn.rollback()
+        else:
+            conn.commit()
+        return result
+    except HTTPException:
+        if conn is not None:
+            conn.rollback()
+        raise
+    except Exception:
+        if conn is not None:
+            conn.rollback()
+        LOG.exception("Falha na operacao M14: %s", operation)
+        raise HTTPException(503, "Operacao nao concluida. Nenhuma alteracao parcial foi gravada. Verifique o log da API.")
+    finally:
+        if conn is not None:
+            conn.close()
+
+@router.post("/trava-m14/{operacao}")
+@router.post("/producao/trava-m14/{operacao}")
+def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
+    if operacao not in ("status", "travar", "destravar"):
+        raise HTTPException(404, "Operacao desconhecida.")
+    _authenticate(request, payload)
+    data = _execute(operacao)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
