@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Columbia | Trava de materiais</title>
+<link rel="icon" href="../LOGO%20MINIMALISTA.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:#14243d;font:15px "Segoe UI",system-ui,sans-serif}header{background:#003e7e;color:white;padding:16px 24px;display:flex;align-items:center;gap:12px}header img{width:44px;height:44px;object-fit:contain;background:white;border-radius:8px;padding:4px}header strong{font-size:15px;letter-spacing:.4px}main{max-width:590px;margin:56px auto;padding:0 18px}section{background:white;border:1px solid #dce6f2;border-radius:16px;padding:28px;box-shadow:0 5px 22px #14243d0b}h1{font-size:25px;margin:0 0 9px;letter-spacing:-.5px}p{line-height:1.55;color:#64748b;margin:0 0 20px}.tag{font-size:11px;font-weight:800;letter-spacing:1.2px;color:#155b96;text-transform:uppercase;margin-bottom:10px}label{display:block;font-weight:650;font-size:13px;margin:18px 0 7px}input,button{font:inherit}input{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:8px;letter-spacing:2px}button{width:100%;border:0;border-radius:8px;padding:13px;font-weight:700;cursor:pointer;color:white;background:#155b96;margin-top:13px}button:disabled{opacity:.45;cursor:not-allowed}.danger{background:#ad2637}.restore{background:#197049}.secondary{background:#eef3fa;color:#155b96}#status{margin:20px 0;padding:16px;border:1px solid #dce6f2;border-radius:9px;background:#f7f9fc}#state{font-weight:800;font-size:20px;color:#155b96}#state.locked{color:#ad2637}#state.open{color:#197049}.small{font-size:12px;color:#64748b;margin-top:6px;line-height:1.6}dl{display:grid;grid-template-columns:1fr auto;gap:8px;margin:16px 0 0;font-size:13px}dt{color:#64748b}dd{margin:0;font-weight:700}#message{font-size:13px;margin-top:15px;line-height:1.5;color:#155b96;overflow-wrap:anywhere}#message.error{color:#ad2637}#warn{color:#ad2637;font-size:13px;margin-top:12px;line-height:1.5}footer{text-align:center;font-size:12px;color:#64748b;margin-top:18px}[hidden]{display:none!important}@media(max-width:500px){main{margin:25px auto}section{padding:22px}}
+</style>
+</head>
+<body>
+<header><img src="../logo.png" alt=""><strong>COLUMBIA MACHINE BRASIL</strong></header>
+<main><section>
+<div class="tag">Controle temporário · M14</div>
+<h1>Processamento de lista de materiais</h1>
+<p>Suspensão e restauração das permissões do CPS. A trava mantém somente as ações 10, 20 e 30 já concedidas.</p>
+<form id="login" autocomplete="off">
+<label for="senha">Senha administrativa (20 caracteres)</label>
+<input id="senha" type="password" required minlength="20" maxlength="20" autocomplete="off" spellcheck="false">
+<button id="entrar" type="submit">Acessar controle</button>
+</form>
+<div id="control" hidden>
+<div id="status" aria-live="polite">
+<div id="state"></div><div class="small" id="date"></div>
+<dl><dt>Registros originais M14</dt><dd id="original"></dd><dt id="labelRemoved">Registros a suspender</dt><dd id="removed"></dd><dt>Registros atuais M14</dt><dd id="current"></dd></dl>
+<div id="warn" hidden></div>
+</div>
+<button id="action" type="button"></button>
+<button id="refresh" class="secondary" type="button">Atualizar situação</button>
+<button id="logout" class="secondary" type="button">Sair</button>
+</div>
+<div id="message" role="status" aria-live="polite"></div>
+</section><footer>Operação restrita à tabela CNIVEIS_MODULOS, módulo M14.</footer></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const bases=["https://columbia.consultoriarf.net/producao/trava-m14","https://columbia.consultoriarf.net/trava-m14"];
+let base=null,secret="",state=null,busy=false;
+function msg(text,error=false){$("message").textContent=text;$("message").className=error?"error":""}
+function setBusy(v){busy=v;for(const id of ["entrar","refresh","logout"]) $(id).disabled=v;$("action").disabled=v||!state||state.divergencia||state.formato_invalido||(!state.travado&&!state.registros_originais)}
+async function call(op){
+  const choices=base?[base]:bases;
+  for(const endpoint of choices){
+    let res;
+    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
+    catch{throw Error("Não foi possível comunicar com a API. Atualize a situação antes de repetir uma operação.")}
+    if(res.status===404&&op==="status"&&!base&&endpoint!==choices[choices.length-1])continue;
+    const data=await res.json().catch(()=>null);
+    if(!res.ok)throw Error(typeof data?.detail==="string"?data.detail:"API indisponível (HTTP "+res.status+").");
+    if(typeof data?.travado!=="boolean")throw Error("Resposta inválida da API.");
+    base=endpoint;return data;
+  }
+  throw Error("API de trava ainda não instalada.");
+}
+function render(data){
+  state=data;$("control").hidden=false;$("login").hidden=true;
+  $("state").textContent=data.travado?"TRAVADO":"DESTRAVADO";
+  $("state").className=data.travado?"locked":"open";
+  $("date").textContent=data.travado_em?"Desde "+new Date(data.travado_em).toLocaleString("pt-BR"):"Permissões originais disponíveis.";
+  $("original").textContent=data.registros_originais;
+  $("removed").textContent=data.registros_removidos;
+  $("current").textContent=data.registros_atuais;
+  $("labelRemoved").textContent=data.travado?"Registros suspensos":"Registros a suspender";
+  $("action").textContent=data.travado?"DESTRAVAR":"TRAVAR";
+  $("action").className=data.travado?"restore":"danger";
+  $("warn").hidden=!(data.divergencia||data.formato_invalido);
+  $("warn").textContent=data.divergencia?"As permissões foram alteradas fora desta ferramenta. O backup está preservado; a restauração exige conferência.":data.formato_invalido?"O formato de ACAO é incompatível. Nenhuma alteração será feita.":"";
+}
+$("login").addEventListener("submit",async e=>{
+  e.preventDefault();if(busy)return;
+  secret=$("senha").value;setBusy(true);msg("Consultando situação...");
+  try{render(await call("status"));$("senha").value="";msg("")}
+  catch(e){secret="";state=null;msg(e.message,true)}
+  finally{setBusy(false)}
+});
+$("refresh").addEventListener("click",async()=>{
+  if(busy)return;setBusy(true);msg("Consultando situação...");
+  try{render(await call("status"));msg("")}
+  catch(e){state=null;msg(e.message,true)}
+  finally{setBusy(false)}
+});
+$("action").addEventListener("click",async()=>{
+  if(busy||!state)return;
+  const op=state.travado?"destravar":"travar";
+  if(!confirm(op==="travar"?"Confirma suspender as ações do M14 diferentes de 10, 20 e 30?":"Confirma restaurar exatamente as permissões originais do M14?"))return;
+  setBusy(true);msg("Executando operação...");
+  try{render(await call(op));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
+  catch(e){state=null;msg(e.message,true)}
+  finally{setBusy(false)}
+});
+$("logout").addEventListener("click",()=>{secret="";base=null;state=null;$("control").hidden=true;$("login").hidden=false;$("senha").value="";msg("");setBusy(false)});
+window.addEventListener("pagehide",()=>{secret="";$("senha").value=""});
+window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
+</script>
+</body>
+</html>
