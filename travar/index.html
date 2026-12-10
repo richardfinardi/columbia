@@ -14,9 +14,9 @@
 <body>
 <header><img src="../logo.png" alt=""><strong>COLUMBIA MACHINE BRASIL</strong></header>
 <main><section>
-<div class="tag">Modo de teste · M14 · Usuário 71</div>
+<div class="tag">Controle geral · M14</div>
 <h1>Processamento de lista de materiais</h1>
-<p>Teste restrito ao usuário 71 do CPS. A trava mantém somente as ações 10, 20 e 30 já concedidas para esse usuário. Nenhum outro usuário será alterado.</p>
+<p>Controle de processamento da lista de materiais para todos os usuários do CPS. São mantidas apenas as ações 10, 20 e 30 já concedidas.</p>
 <form id="login" autocomplete="off">
 <label for="senha">Senha administrativa (20 caracteres)</label>
 <input id="senha" type="password" required minlength="20" maxlength="20" autocomplete="off" spellcheck="false">
@@ -33,11 +33,11 @@
 <button id="logout" class="secondary" type="button">Sair</button>
 </div>
 <div id="message" role="status" aria-live="polite"></div>
-</section><footer>Operação restrita a CNIVEIS_MODULOS · M14 · COD_USUARIO = 71.</footer></main>
+</section><footer>Operação restrita a CNIVEIS_MODULOS · M14 · Todos os usuários.</footer></main>
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const bases=["https://columbia.consultoriarf.net/producao/trava-m14-teste-71","https://columbia.consultoriarf.net/trava-m14-teste-71"];
+const bases=["https://columbia.consultoriarf.net/producao/trava-m14-geral","https://columbia.consultoriarf.net/trava-m14-geral"];
 let base=null,secret="",state=null,busy=false;
 function msg(text,error=false){$("message").textContent=text;$("message").className=error?"error":""}
 function setBusy(v){busy=v;for(const id of ["entrar","refresh","logout"]) $(id).disabled=v;$("action").disabled=v||!state||state.divergencia||state.formato_invalido||(!state.travado&&!state.registros_originais)}
@@ -45,29 +45,29 @@ async function call(op){
   const choices=base?[base]:bases;
   for(const endpoint of choices){
     let res;
-    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret,escopo:'usuario_71'}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
+    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret,escopo:'geral',trava_id:state?.trava_id??null}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
     catch{throw Error("Não foi possível comunicar com a API. Atualize a situação antes de repetir uma operação.")}
     if(res.status===404&&op==="status"&&!base&&endpoint!==choices[choices.length-1])continue;
     const data=await res.json().catch(()=>null);
     if(!res.ok)throw Error(typeof data?.detail==="string"?data.detail:"API indisponível (HTTP "+res.status+").");
-    if(typeof data?.travado!=="boolean"||data.escopo!=="usuario_71"||data.cod_usuario!==71)throw Error("API de teste do usuário 71 não confirmada. Operação bloqueada.");
+    if(typeof data?.travado!=="boolean"||data.escopo!=="geral")throw Error("API geral não confirmada. Operação bloqueada.");
     base=endpoint;return data;
   }
-  throw Error("API de teste ainda não instalada.");
+  throw Error("API geral ainda não instalada.");
 }
 function render(data){
   state=data;$("control").hidden=false;$("login").hidden=true;
-  $("state").textContent=data.travado?"TRAVADO":"DESTRAVADO";
+  $("state").textContent=data.travado?(data.escopo_ativo==="usuario_71"?"TESTE 71 PENDENTE":"TRAVADO · TODOS"):"DESTRAVADO · TODOS";
   $("state").className=data.travado?"locked":"open";
   $("date").textContent=data.travado_em?"Desde "+new Date(data.travado_em).toLocaleString("pt-BR"):"Permissões originais disponíveis.";
   $("original").textContent=data.registros_originais;
   $("removed").textContent=data.registros_removidos;
   $("current").textContent=data.registros_atuais;
   $("labelRemoved").textContent=data.travado?"Registros suspensos":"Registros a suspender";
-  $("action").textContent=data.travado?"DESTRAVAR":"TRAVAR";
+  $("action").textContent=data.travado?(data.escopo_ativo==="usuario_71"?"DESTRAVAR TESTE 71":"DESTRAVAR TODOS"):"TRAVAR TODOS";
   $("action").className=data.travado?"restore":"danger";
-  $("warn").hidden=!(data.divergencia||data.formato_invalido);
-  $("warn").textContent=data.divergencia?"As permissões foram alteradas fora desta ferramenta. O backup está preservado; a restauração exige conferência.":data.formato_invalido?"O formato de ACAO é incompatível. Nenhuma alteração será feita.":"";
+  $("warn").hidden=!(data.divergencia||data.formato_invalido||data.escopo_ativo==="usuario_71");
+  $("warn").textContent=data.divergencia?"As permissões foram alteradas fora desta ferramenta. O backup está preservado; a restauração exige conferência.":data.formato_invalido?"O formato de ACAO é incompatível. Nenhuma alteração será feita.":data.escopo_ativo==="usuario_71"?"Restaure o teste anterior antes de travar todos os usuários.":"";
 }
 $("login").addEventListener("submit",async e=>{
   e.preventDefault();if(busy)return;
@@ -85,7 +85,7 @@ $("refresh").addEventListener("click",async()=>{
 $("action").addEventListener("click",async()=>{
   if(busy||!state)return;
   const op=state.travado?"destravar":"travar";
-  if(!confirm(op==="travar"?"Confirma suspender as ações do M14 diferentes de 10, 20 e 30 SOMENTE do usuário 71?":"Confirma restaurar exatamente as permissões originais do M14 do usuário 71?"))return;
+  if(!confirm(op==="travar"?"Confirma suspender as ações do M14 diferentes de 10, 20 e 30 para TODOS os usuários?":state.escopo_ativo==="usuario_71"?"Confirma restaurar o teste do usuário 71 antes de liberar a trava geral?":"Confirma restaurar exatamente as permissões originais do M14 de todos os usuários?"))return;
   setBusy(true);msg("Executando operação...");
   try{render(await call(op));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
   catch(e){state=null;msg(e.message,true)}
