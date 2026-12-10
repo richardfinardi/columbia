@@ -102,12 +102,31 @@ def _create_state(cur):
             removidas jsonb NOT NULL
         )
     """)
+    cur.execute(f"REVOKE ALL ON TABLE {STATE} FROM PUBLIC")
     cur.execute(f"""
         CREATE UNIQUE INDEX IF NOT EXISTS rf_columbia_m14_uma_trava
         ON {STATE} ((1)) WHERE destravado_em IS NULL
     """)
 
+def _check_write_safety(cur):
+    # Nao permitir efeitos em cascata em outras tabelas sem revisar o schema CPS.
+    cur.execute("""
+        SELECT conname FROM pg_constraint
+        WHERE contype = 'f' AND confrelid = 'cniveis_modulos'::regclass
+          AND confdeltype IN ('c','n','d')
+    """)
+    if cur.fetchall():
+        raise HTTPException(409, "Existem chaves estrangeiras com efeito em cascata. Revise a estrutura antes de alterar M14.")
+    cur.execute("""
+        SELECT tgname FROM pg_trigger
+        WHERE tgrelid = 'cniveis_modulos'::regclass AND NOT tgisinternal
+          AND tgenabled <> 'D' AND (tgtype::int & 12) <> 0
+    """)
+    if cur.fetchall():
+        raise HTTPException(409, "Existem triggers de INSERT/DELETE em CNIVEIS_MODULOS. Revise a estrutura antes de alterar M14.")
+
 def _lock(cur):
+    _check_write_safety(cur)
     if _existing(cur):
         raise HTTPException(409, "M14 ja esta travado. Atualize a tela.")
     total, allowed, invalid = _counts(cur)
@@ -132,6 +151,7 @@ def _lock(cur):
     LOG.info("M14: trava id=%s, registros removidos=%s", active[0], active[3])
 
 def _unlock(cur):
+    _check_write_safety(cur)
     active = _existing(cur)
     if not active:
         raise HTTPException(409, "Nao existe trava ativa.")
@@ -164,6 +184,9 @@ def _execute(operation):
         conn = get_conn()
         conn.autocommit = False
         with conn.cursor() as cur:
+            cur.execute("SELECT current_setting('server_version_num')::int")
+            if cur.fetchone()[0] < 120000:
+                raise HTTPException(409, "PostgreSQL 12 ou superior necessario para restauracao segura.")
             cur.execute("SET LOCAL lock_timeout = '5s'")
             cur.execute("SET LOCAL statement_timeout = '30s'")
             # A mesma trava serializa operacoes entre processos e impede escrita
