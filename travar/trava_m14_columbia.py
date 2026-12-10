@@ -16,7 +16,9 @@ LOG = logging.getLogger("columbia.trava_m14")
 SECRET = Path(__file__).resolve().with_name("trava_m14.secret.json")
 STATE = "public.rf_columbia_trava_m14"
 ALLOWED = "btrim(acao::text) IN ('10','20','30')"
-FILTER = "cod_modulo = 'M14'"
+# Modo piloto fixo no servidor: nenhuma requisicao pode mudar o usuario.
+SCOPE = "usuario_71"
+FILTER = "cod_modulo = 'M14' AND btrim(cod_usuario::text) = '71'"
 ORIGINS = {"https://consultoriarf.net", "https://www.consultoriarf.net"}
 _guard = threading.Lock()
 _failures = []
@@ -62,10 +64,14 @@ def _existing(cur):
         return None
     cur.execute(f"""
         SELECT id, travado_em, jsonb_array_length(original),
-               jsonb_array_length(removidas), esperado::text, original::text
-        FROM {STATE} WHERE destravado_em IS NULL ORDER BY id DESC LIMIT 1
+               jsonb_array_length(removidas), esperado::text, original::text,
+               COALESCE(to_jsonb(s)->>'escopo', 'geral')
+        FROM {STATE} s WHERE destravado_em IS NULL ORDER BY id DESC LIMIT 1
     """)
-    return cur.fetchone()
+    row = cur.fetchone()
+    if row and row[6] != SCOPE:
+        raise HTTPException(409, "Existe uma trava ativa de outro escopo. Nao sera alterada pelo piloto.")
+    return row
 
 def _counts(cur):
     cur.execute(f"""
@@ -81,6 +87,8 @@ def _status(cur):
     total, allowed, invalid = _counts(cur)
     drift = bool(active and _snapshot(cur) != active[4])
     return {
+        "escopo": SCOPE,
+        "cod_usuario": 71,
         "travado": active is not None,
         "travado_em": active[1].isoformat() if active else None,
         "registros_originais": int(active[2]) if active else total,
@@ -102,6 +110,7 @@ def _create_state(cur):
             removidas jsonb NOT NULL
         )
     """)
+    cur.execute(f"ALTER TABLE {STATE} ADD COLUMN IF NOT EXISTS escopo text NOT NULL DEFAULT 'geral'")
     cur.execute(f"REVOKE ALL ON TABLE {STATE} FROM PUBLIC")
     cur.execute(f"""
         CREATE UNIQUE INDEX IF NOT EXISTS rf_columbia_m14_uma_trava
@@ -136,14 +145,14 @@ def _lock(cur):
         raise HTTPException(409, "Formato de ACAO inesperado. Nenhuma alteracao executada.")
     _create_state(cur)
     cur.execute(f"""
-        INSERT INTO {STATE} (original, esperado, removidas)
-        SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]'::jsonb),
+        INSERT INTO {STATE} (escopo, original, esperado, removidas)
+        SELECT %s, COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]'::jsonb),
                COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))
                         FILTER (WHERE {ALLOWED}), '[]'::jsonb),
                COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))
                         FILTER (WHERE NOT ({ALLOWED})), '[]'::jsonb)
         FROM cniveis_modulos t WHERE {FILTER}
-    """)
+    """, (SCOPE,))
     active = _existing(cur)
     cur.execute(f"DELETE FROM cniveis_modulos WHERE {FILTER} AND NOT ({ALLOWED})")
     if cur.rowcount != total - allowed or _snapshot(cur) != active[4]:
@@ -155,6 +164,16 @@ def _unlock(cur):
     active = _existing(cur)
     if not active:
         raise HTTPException(409, "Nao existe trava ativa.")
+    # Confere tambem o escopo de cada linha do backup antes de inserir.
+    cur.execute(f"""
+        SELECT EXISTS (
+          SELECT 1 FROM {STATE} s CROSS JOIN LATERAL jsonb_array_elements(s.removidas) x(rowdata)
+          WHERE s.id = %s AND (x.rowdata->>'cod_modulo' IS DISTINCT FROM 'M14'
+               OR btrim(x.rowdata->>'cod_usuario') IS DISTINCT FROM '71')
+        )
+    """, (active[0],))
+    if cur.fetchone()[0]:
+        raise HTTPException(409, "Backup possui registros fora do usuario 71. Restauracao recusada.")
     if _snapshot(cur) != active[4]:
         raise HTTPException(409, "M14 foi alterado fora da ferramenta. Backup preservado; restauracao bloqueada para nao sobrescrever alteracoes.")
     # Colunas reais da tabela, incluindo identidade; colunas geradas sao recalculadas.
@@ -171,8 +190,8 @@ def _unlock(cur):
         INSERT INTO cniveis_modulos ({cols}) OVERRIDING SYSTEM VALUE
         SELECT {cols}
         FROM jsonb_populate_recordset(NULL::cniveis_modulos,
-             (SELECT removidas FROM {STATE} WHERE id = %s))
-    """, (active[0],))
+             (SELECT removidas FROM {STATE} WHERE id = %s AND escopo = %s))
+    """, (active[0], SCOPE))
     if cur.rowcount != active[3] or _snapshot(cur) != active[5]:
         raise HTTPException(409, "Restauracao nao corresponde ao backup. Operacao revertida.")
     cur.execute(f"UPDATE {STATE} SET destravado_em = clock_timestamp() WHERE id = %s", (active[0],))
@@ -215,11 +234,13 @@ def _execute(operation):
         if conn is not None:
             conn.close()
 
-@router.post("/trava-m14/{operacao}")
-@router.post("/producao/trava-m14/{operacao}")
+@router.post("/trava-m14-teste-71/{operacao}")
+@router.post("/producao/trava-m14-teste-71/{operacao}")
 def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
     if operacao not in ("status", "travar", "destravar"):
         raise HTTPException(404, "Operacao desconhecida.")
     _authenticate(request, payload)
+    if payload.get("escopo") != SCOPE:
+        raise HTTPException(409, "Escopo de teste invalido. Atualize a pagina.")
     data = _execute(operacao)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
