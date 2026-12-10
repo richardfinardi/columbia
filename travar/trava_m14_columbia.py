@@ -16,9 +16,12 @@ LOG = logging.getLogger("columbia.trava_m14")
 SECRET = Path(__file__).resolve().with_name("trava_m14.secret.json")
 STATE = "public.rf_columbia_trava_m14"
 ALLOWED = "btrim(acao::text) IN ('10','20','30')"
-# Modo piloto fixo no servidor: nenhuma requisicao pode mudar o usuario.
-SCOPE = "usuario_71"
-FILTER = "cod_modulo = 'M14' AND btrim(cod_usuario::text) = '71'"
+# Novas travas sao sempre gerais. O piloto anterior pode apenas ser restaurado.
+SCOPE = "geral"
+FILTERS = {
+    "geral": "cod_modulo = 'M14'",
+    "usuario_71": "cod_modulo = 'M14' AND btrim(cod_usuario::text) = '71'",
+}
 ORIGINS = {"https://consultoriarf.net", "https://www.consultoriarf.net"}
 _guard = threading.Lock()
 _failures = []
@@ -51,7 +54,8 @@ def _authenticate(request, payload):
             raise HTTPException(401, "Senha incorreta.")
         _failures.clear()
 
-def _snapshot(cur):
+def _snapshot(cur, scope=SCOPE):
+    FILTER = FILTERS[scope]
     cur.execute(f"""
         SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)), '[]'::jsonb)::text
         FROM cniveis_modulos t WHERE {FILTER}
@@ -69,11 +73,12 @@ def _existing(cur):
         FROM {STATE} s WHERE destravado_em IS NULL ORDER BY id DESC LIMIT 1
     """)
     row = cur.fetchone()
-    if row and row[6] != SCOPE:
-        raise HTTPException(409, "Existe uma trava ativa de outro escopo. Nao sera alterada pelo piloto.")
+    if row and row[6] not in FILTERS:
+        raise HTTPException(409, "Existe uma trava ativa de escopo desconhecido. Operacao recusada.")
     return row
 
-def _counts(cur):
+def _counts(cur, scope=SCOPE):
+    FILTER = FILTERS[scope]
     cur.execute(f"""
         SELECT count(*), count(*) FILTER (WHERE {ALLOWED}),
                count(*) FILTER (WHERE acao IS NULL OR btrim(acao::text) !~ '^[0-9]+$')
@@ -84,11 +89,13 @@ def _counts(cur):
 
 def _status(cur):
     active = _existing(cur)
-    total, allowed, invalid = _counts(cur)
-    drift = bool(active and _snapshot(cur) != active[4])
+    scope = active[6] if active else SCOPE
+    total, allowed, invalid = _counts(cur, scope)
+    drift = bool(active and _snapshot(cur, scope) != active[4])
     return {
         "escopo": SCOPE,
-        "cod_usuario": 71,
+        "escopo_ativo": active[6] if active else None,
+        "trava_id": int(active[0]) if active else None,
         "travado": active is not None,
         "travado_em": active[1].isoformat() if active else None,
         "registros_originais": int(active[2]) if active else total,
@@ -135,6 +142,7 @@ def _check_write_safety(cur):
         raise HTTPException(409, "Existem triggers de INSERT/DELETE em CNIVEIS_MODULOS. Revise a estrutura antes de alterar M14.")
 
 def _lock(cur):
+    FILTER = FILTERS[SCOPE]
     _check_write_safety(cur)
     if _existing(cur):
         raise HTTPException(409, "M14 ja esta travado. Atualize a tela.")
@@ -159,22 +167,25 @@ def _lock(cur):
         raise HTTPException(409, "Validacao da trava falhou. Operacao revertida.")
     LOG.info("M14: trava id=%s, registros removidos=%s", active[0], active[3])
 
-def _unlock(cur):
+def _unlock(cur, expected_id):
     _check_write_safety(cur)
     active = _existing(cur)
     if not active:
         raise HTTPException(409, "Nao existe trava ativa.")
+    if type(expected_id) is not int or expected_id != active[0]:
+        raise HTTPException(409, "A trava mudou desde a consulta. Atualize a tela.")
+    scope = active[6]
     # Confere tambem o escopo de cada linha do backup antes de inserir.
     cur.execute(f"""
         SELECT EXISTS (
           SELECT 1 FROM {STATE} s CROSS JOIN LATERAL jsonb_array_elements(s.removidas) x(rowdata)
           WHERE s.id = %s AND (x.rowdata->>'cod_modulo' IS DISTINCT FROM 'M14'
-               OR btrim(x.rowdata->>'cod_usuario') IS DISTINCT FROM '71')
+               OR (%s = 'usuario_71' AND btrim(x.rowdata->>'cod_usuario') IS DISTINCT FROM '71'))
         )
-    """, (active[0],))
+    """, (active[0], scope))
     if cur.fetchone()[0]:
-        raise HTTPException(409, "Backup possui registros fora do usuario 71. Restauracao recusada.")
-    if _snapshot(cur) != active[4]:
+        raise HTTPException(409, "Backup possui registros fora do escopo original. Restauracao recusada.")
+    if _snapshot(cur, scope) != active[4]:
         raise HTTPException(409, "M14 foi alterado fora da ferramenta. Backup preservado; restauracao bloqueada para nao sobrescrever alteracoes.")
     # Colunas reais da tabela, incluindo identidade; colunas geradas sao recalculadas.
     cur.execute("""
@@ -191,13 +202,13 @@ def _unlock(cur):
         SELECT {cols}
         FROM jsonb_populate_recordset(NULL::cniveis_modulos,
              (SELECT removidas FROM {STATE} WHERE id = %s AND escopo = %s))
-    """, (active[0], SCOPE))
-    if cur.rowcount != active[3] or _snapshot(cur) != active[5]:
+    """, (active[0], scope))
+    if cur.rowcount != active[3] or _snapshot(cur, scope) != active[5]:
         raise HTTPException(409, "Restauracao nao corresponde ao backup. Operacao revertida.")
     cur.execute(f"UPDATE {STATE} SET destravado_em = clock_timestamp() WHERE id = %s", (active[0],))
     LOG.info("M14: restaurado id=%s, registros=%s", active[0], active[3])
 
-def _execute(operation):
+def _execute(operation, expected_id=None):
     conn = None
     try:
         conn = get_conn()
@@ -214,7 +225,7 @@ def _execute(operation):
             if operation == "travar":
                 _lock(cur)
             elif operation == "destravar":
-                _unlock(cur)
+                _unlock(cur, expected_id)
             result = _status(cur)
         if operation == "status":
             conn.rollback()
@@ -234,13 +245,13 @@ def _execute(operation):
         if conn is not None:
             conn.close()
 
-@router.post("/trava-m14-teste-71/{operacao}")
-@router.post("/producao/trava-m14-teste-71/{operacao}")
+@router.post("/trava-m14-geral/{operacao}")
+@router.post("/producao/trava-m14-geral/{operacao}")
 def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
     if operacao not in ("status", "travar", "destravar"):
         raise HTTPException(404, "Operacao desconhecida.")
     _authenticate(request, payload)
     if payload.get("escopo") != SCOPE:
-        raise HTTPException(409, "Escopo de teste invalido. Atualize a pagina.")
-    data = _execute(operacao)
+        raise HTTPException(409, "Escopo geral invalido. Atualize a pagina.")
+    data = _execute(operacao, payload.get('trava_id'))
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
