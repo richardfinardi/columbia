@@ -19,6 +19,10 @@ A instalação não modifica permissões. A operação TRAVAR TODOS é manual e 
 - Não há trigger instalado no ERP. Se houver triggers de INSERT/DELETE ou referências com cascata existentes, a operação é recusada para revisão.
 - O CPS pode exigir novo login para recarregar permissões. Confirmar no CPS que V31 ficou indisponível aos demais usuários e que o 98 manteve suas permissões.
 
+## Usuários conectados
+
+A página mostra as sessões registradas sem encerramento em TTEMPO_ACESSO, cruzando empresa e usuário com CSENHA. A consulta autenticada POST /producao/trava-m14-v31/conectados é somente leitura, sem travar CNIVEIS_MODULOS, e atualiza a cada 30 segundos. Sessões abandonadas podem permanecer abertas no histórico; o indicador não é um teste de conexão TCP. Não desconecta ninguém, nem altera as regras de travamento.
+
 ## Conferência somente leitura
 
 ```sql
