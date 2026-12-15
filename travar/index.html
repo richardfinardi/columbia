@@ -45,11 +45,11 @@ main{max-width:1120px}.layout{display:grid;grid-template-columns:minmax(0,540px)
 <section id="sessions" hidden>
 <div class="tag">Monitoramento · CPS</div>
 <div class="sessions-head"><h2>Usuários conectados</h2><button type="button" class="secondary" id="reloadSessions">Atualizar</button></div>
-<div class="session-kpis"><div class="session-kpi"><strong id="userTotal">—</strong><span>Usuários por empresa</span></div><div class="session-kpi"><strong id="sessionTotal">—</strong><span>Sessões abertas</span></div></div>
+<div class="session-kpis"><div class="session-kpi"><strong id="userTotal">—</strong><span>Usuários com instâncias</span></div><div class="session-kpi"><strong id="sessionTotal">—</strong><span>Instâncias registradas</span></div></div>
 <div class="small" id="sessionInfo" role="status">Consultando sessões...</div>
-<input type="search" id="sessionSearch" placeholder="Pesquisar usuário, nome, código ou empresa" aria-label="Pesquisar sessões">
-<div class="table-scroll"><table><thead><tr><th>Usuário</th><th>Empresa</th><th>Desde</th><th>Sessões</th></tr></thead><tbody id="sessionRows"></tbody></table><div id="sessionEmpty" hidden></div></div>
-<div class="small">Atualização automática a cada 30 segundos. Fonte: sessões sem encerramento no CPS. Uma sessão abandonada pode continuar aparecendo até o ERP encerrá-la.</div>
+<input type="search" id="sessionSearch" placeholder="Pesquisar usuário, nome, cargo, código ou empresa" aria-label="Pesquisar sessões">
+<div class="table-scroll"><table><thead><tr><th>Usuário</th><th>Empresa</th><th>Último login</th><th>Instâncias</th></tr></thead><tbody id="sessionRows"></tbody></table><div id="sessionEmpty" hidden></div></div>
+<div class="small">Atualização automática a cada 30 segundos. Fonte: CSENHA.QTDE_INSTANCIA. O contador do CPS indica instâncias registradas, mas pode não refletir encerramentos inesperados.</div>
 </section></div><footer>Operação restrita a CNIVEIS_MODULOS · M14 + V31 · Todas as empresas.</footer></main>
 <script>
 "use strict";
@@ -69,7 +69,7 @@ async function call(op){
     const data=await res.json().catch(()=>null);
     if(!res.ok)throw Error(typeof data?.detail==="string"?data.detail:"API indisponível (HTTP "+res.status+").");
     if(op==="conectados"){
-      if(!Array.isArray(data?.usuarios)||data.fonte!=="ttempo_acesso")throw Error("API de sessões não confirmada.");
+      if(!Array.isArray(data?.usuarios)||data.fonte!=="csenha.qtde_instancia")throw Error("API de sessões não confirmada.");
       return data;
     }
     if(typeof data?.travado!=="boolean"||data.escopo!=="m14_v31_exc98")throw Error("API M14/V31 não confirmada. Operação bloqueada.");
@@ -80,14 +80,14 @@ async function call(op){
 function sessionDate(value){if(!value)return "—";const d=new Date(value);return Number.isNaN(d.getTime())?"—":d.toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"});}
 function paintSessions(){
   const q=$("sessionSearch").value.trim().toLocaleLowerCase("pt-BR");
-  const items=sessionRows.filter(r=>[r.usuario,r.nome,r.codigo,r.empresa].join(" ").toLocaleLowerCase("pt-BR").includes(q));
+  const items=sessionRows.filter(r=>[r.usuario,r.nome,r.codigo,r.empresa,r.cargo].join(" ").toLocaleLowerCase("pt-BR").includes(q));
   const body=$("sessionRows");body.replaceChildren();
   for(const r of items){
-    const tr=document.createElement("tr");const td=document.createElement("td");const b=document.createElement("strong");b.textContent=r.usuario||"Usuário "+r.codigo;td.append(b);const small=document.createElement("small");small.textContent=[r.codigo,r.nome].filter(x=>x!==null&&x!=="").join(" · ");td.append(small);tr.append(td);
+    const tr=document.createElement("tr");const td=document.createElement("td");const b=document.createElement("strong");b.textContent=r.usuario||"Usuário "+r.codigo;td.append(b);const small=document.createElement("small");small.textContent=[r.codigo,r.nome].filter(x=>x!==null&&x!=="").join(" · ");td.append(small);if(r.cargo){const cargo=document.createElement("small");cargo.textContent=r.cargo;td.append(cargo)}tr.append(td);
     for(const v of [r.empresa??"—",sessionDate(r.desde),r.sessoes]){const cell=document.createElement("td");cell.textContent=v;tr.append(cell)}body.append(tr);
   }
   $("sessionEmpty").hidden=items.length>0;
-  $("sessionEmpty").textContent=q?"Nenhum usuário encontrado.":"Nenhuma sessão aberta registrada.";
+  $("sessionEmpty").textContent=q?"Nenhum usuário encontrado.":"Nenhum usuário com instância registrada.";
 }
 async function refreshSessions(){
   if(sessionPending||!secret||!base||$("sessions").hidden)return;
@@ -100,7 +100,7 @@ async function refreshSessions(){
   }catch(e){
     if(generation!==sessionGeneration)return;
     sessionRows=[];$("userTotal").textContent="—";$("sessionTotal").textContent="—";$("sessionRows").replaceChildren();$("sessionEmpty").hidden=true;
-    $("sessionInfo").className="small session-error";$("sessionInfo").textContent="Não foi possível verificar quem está conectado. "+e.message;
+    $("sessionInfo").className="small session-error";$("sessionInfo").textContent="Não foi possível consultar as instâncias registradas. "+e.message;
   }finally{if(generation===sessionGeneration){sessionPending=false;$("reloadSessions").disabled=false}}
 }
 function startSessions(){
