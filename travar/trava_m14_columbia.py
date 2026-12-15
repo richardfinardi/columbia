@@ -28,9 +28,10 @@ ORIGINS = {"https://consultoriarf.net", "https://www.consultoriarf.net"}
 _guard = threading.Lock()
 _failures = []
 ITERATIONS = 600000
-SESSION_GUARD_VERSION = 2
+SESSION_GUARD_VERSION = 3
+UNLOCK_CONFIRM = 'DESTRAVAR TODOS'
 LEGACY_CONFIRM = 'RESTAURAR M14'
-# Qualquer instancia positiva bloqueia a operacao, inclusive conta inativa.
+# Qualquer instancia positiva bloqueia novas travas, inclusive conta inativa.
 CONNECTED_FILTER = "COALESCE(qtde_instancia, 0) > 0"
 
 def _authenticate(request, payload):
@@ -257,7 +258,7 @@ def _assert_no_connected(cur):
         )
 
 
-def _execute(operation, expected_id=None, legacy_confirmation=None):
+def _execute(operation, expected_id=None, unlock_confirmation=None):
     conn = None
     try:
         conn = get_conn()
@@ -274,22 +275,20 @@ def _execute(operation, expected_id=None, legacy_confirmation=None):
             # A mesma trava serializa operacoes entre processos e impede escrita
             # concorrente na tabela ate o commit. Nao ha trava durante o recesso.
             cur.execute("LOCK TABLE cniveis_modulos IN SHARE ROW EXCLUSIVE MODE")
-            if operation in ("travar", "destravar"):
-                # Excecao estritamente limitada ao backup geral antigo de M14.
-                # Valida o ID dentro da mesma transacao, sem mudar backups.
-                legacy_override = False
-                if operation == "destravar" and legacy_confirmation == LEGACY_CONFIRM:
-                    active = _existing(cur)
-                    legacy_override = bool(active and active[6] == "geral"
-                                           and type(expected_id) is int and expected_id == active[0])
-                    if not legacy_override:
-                        raise HTTPException(409, "Excecao valida apenas para restaurar a trava geral antiga da M14.")
-                if not legacy_override:
-                    _assert_no_connected(cur)
-                else:
-                    # Ainda exige consulta funcional ao contador; nao ignora falhas.
-                    cur.execute(f"SELECT count(*) FROM csenha WHERE {CONNECTED_FILTER}")
-                    LOG.warning("Restauracao excepcional M14 id=%s; usuarios com instancias=%s", expected_id, cur.fetchone()[0])
+            if operation == "travar":
+                _assert_no_connected(cur)
+            elif operation == "destravar":
+                # Restaura apenas um backup ativo identificado; nao concede novos acessos.
+                active = _existing(cur)
+                if not active or type(expected_id) is not int or expected_id != active[0]:
+                    raise HTTPException(409, "A trava mudou desde a consulta. Atualize a tela.")
+                cur.execute(f"SELECT count(*) FROM csenha WHERE {CONNECTED_FILTER}")
+                users = int(cur.fetchone()[0])
+                if users:
+                    required = UNLOCK_CONFIRM if active[6] == SCOPE else LEGACY_CONFIRM if active[6] == "geral" else None
+                    if required is None or unlock_confirmation != required:
+                        raise HTTPException(409, "Ha usuarios conectados. A restauracao exige confirmacao expressa no portal.")
+                    LOG.warning("Restauracao confirmada com usuarios conectados: id=%s; escopo=%s; usuarios=%s", expected_id, active[6], users)
             if operation == "travar":
                 _lock(cur)
             elif operation == "destravar":
@@ -355,6 +354,14 @@ def _connected_users():
             conn.close()
 
 
+@router.get("/trava-m14-v31/versao")
+@router.get("/producao/trava-m14-v31/versao")
+def trava_versao():
+    # Diagnostico de implantacao, sem acesso ao banco ou dados de usuarios.
+    return JSONResponse({"versao": SESSION_GUARD_VERSION, "escopo": SCOPE},
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.post("/trava-m14-v31/{operacao}")
 @router.post("/producao/trava-m14-v31/{operacao}")
 def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
@@ -363,5 +370,5 @@ def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
     _authenticate(request, payload)
     if payload.get("escopo") != SCOPE:
         raise HTTPException(409, "Escopo M14/V31 invalido. Atualize a pagina.")
-    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'), payload.get('confirmacao_legado'))
+    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'), payload.get('confirmacao_desbloqueio'))
     return JSONResponse(data, headers={"Cache-Control": "no-store"})

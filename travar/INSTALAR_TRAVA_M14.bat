@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-curl.exe -fL --max-time 45 "https://raw.githubusercontent.com/richardfinardi/columbia/main/travar/INSTALAR_TRAVA_M14.ps1?v=20261215-guard2" -o "%TEMP%\INSTALAR_TRAVA_M14.ps1"
+curl.exe -fL --max-time 45 "https://raw.githubusercontent.com/richardfinardi/columbia/main/travar/INSTALAR_TRAVA_M14.ps1?v=20261215-guard3" -o "%TEMP%\INSTALAR_TRAVA_M14.ps1"
 if errorlevel 1 goto erro
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\INSTALAR_TRAVA_M14.ps1" -PastaApi "C:\api-dados"
 if errorlevel 1 goto erro

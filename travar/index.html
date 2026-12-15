@@ -17,7 +17,7 @@ main{max-width:1120px}.layout{display:grid;grid-template-columns:minmax(0,540px)
 <body>
 <header><img src="../logo.png" alt=""><strong>COLUMBIA MACHINE BRASIL</strong></header>
 <main><div class="layout"><section>
-<div class="tag">Controle geral · M14 + V31</div>
+<div class="tag">Controle geral · M14 + V31 · V3</div>
 <h1>Travamento temporário do CPS</h1>
 <p>As duas regras são aplicadas juntas, em uma única operação.</p>
 <div class="rules"><strong>M14 · Lista de materiais</strong><div>Todos os usuários: mantém somente ações 10, 20 e 30.</div><strong>V31 · Bloqueio de acesso</strong><div>Remove todas as ações dos demais usuários. Usuário 98: mantém integralmente as permissões atuais da V31.</div></div>
@@ -61,27 +61,27 @@ let base=null,secret="",state=null,busy=false;
 let sessionRows=[],sessionTimer=null,sessionPending=false,sessionGeneration=0,sessionCount=null;
 function msg(text,error=false){$("message").textContent=text;$("message").className=error?"error":""}
 function syncAction(){
-  const guardOk=state?.bloqueio_sessoes===2;
-  const legacy=state?.travado&&state.escopo_ativo==="geral";
-  const exception=legacy&&sessionCount>0;
+  const guardOk=state?.bloqueio_sessoes===3;
+  const canRestore=state?.travado&&["geral","m14_v31_exc98"].includes(state.escopo_ativo);
+  const exception=canRestore&&sessionCount>0;
   const ready=guardOk&&sessionCount!==null&&(sessionCount===0||exception)&&!sessionPending;
   $("action").disabled=busy||!state||!ready||state.divergencia||state.formato_invalido||(!state.travado&&!state.registros_originais);
   const gate=$("sessionGate");
   gate.className=ready&&!exception?"ready":"";
-  gate.textContent=state&&!guardOk?"Atualize a API: proteção de usuários conectados não confirmada.":sessionPending?"Verificando usuários conectados...":sessionCount===null?"Operação bloqueada: não foi possível confirmar que todos saíram do CPS.":exception?"Há "+sessionCount+" usuário(s) no CPS. Exceção: apenas restauração da trava antiga M14, com confirmação. Solicite novo login após restaurar.":sessionCount>0?"Operação bloqueada: "+sessionCount+" usuário(s) com instâncias registradas. Todos devem sair do CPS para travar ou restaurar.":"Nenhuma instância registrada. A API fará nova conferência antes de executar.";
+  gate.textContent=state&&!guardOk?"API em versão "+(state.bloqueio_sessoes??"antiga")+"; necessária versão 3. Atualize o servidor.":sessionPending?"Verificando usuários conectados...":sessionCount===null?"Operação bloqueada: não foi possível confirmar que todos saíram do CPS.":exception?"Há "+sessionCount+" usuário(s) no CPS. Destravamento permitido com confirmação expressa. Solicite novo login após restaurar.":sessionCount>0?"Operação bloqueada: "+sessionCount+" usuário(s) com instâncias registradas. Todos devem sair do CPS para esta operação.":"Nenhuma instância registrada. A API fará nova conferência antes de executar.";
 }
 function setBusy(v){busy=v;for(const id of ["entrar","refresh","logout"]) $(id).disabled=v;syncAction()}
-async function call(op,legacyConfirmation=null){
+async function call(op,unlockConfirmation=null){
   const choices=base?[base]:bases;
   for(const endpoint of choices){
     let res;
-    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret,escopo:'m14_v31_exc98',trava_id:state?.trava_id??null,confirmacao_legado:legacyConfirmation}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
+    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret,escopo:'m14_v31_exc98',trava_id:state?.trava_id??null,confirmacao_desbloqueio:unlockConfirmation}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
     catch{throw Error("Não foi possível comunicar com a API. Atualize a situação antes de repetir uma operação.")}
     if(res.status===404&&op==="status"&&!base&&endpoint!==choices[choices.length-1])continue;
     const data=await res.json().catch(()=>null);
     if(!res.ok)throw Error(typeof data?.detail==="string"?data.detail:"API indisponível (HTTP "+res.status+").");
     if(op==="conectados"){
-      if(!Array.isArray(data?.usuarios)||data.fonte!=="csenha.qtde_instancia"||data.bloqueio_sessoes!==2||!Number.isInteger(data.total_usuarios_empresa)||!Number.isInteger(data.total_sessoes)||data.total_usuarios_empresa!==data.usuarios.length||data.total_sessoes<0||((data.total_usuarios_empresa===0)!==(data.total_sessoes===0)))throw Error("API de sessões protegida não confirmada. Atualize a API.");
+      if(!Array.isArray(data?.usuarios)||data.fonte!=="csenha.qtde_instancia"||!Number.isInteger(data.total_usuarios_empresa)||!Number.isInteger(data.total_sessoes)||data.total_usuarios_empresa!==data.usuarios.length||data.total_sessoes<0||((data.total_usuarios_empresa===0)!==(data.total_sessoes===0)))throw Error("Resposta de monitoramento inválida.");
       return data;
     }
     if(typeof data?.travado!=="boolean"||data.escopo!=="m14_v31_exc98")throw Error("API M14/V31 não confirmada. Operação bloqueada.");
@@ -161,13 +161,14 @@ $("action").addEventListener("click",async()=>{
   if(busy||!state||$("action").disabled)return;
   const op=state.travado?"destravar":"travar";
   if(!confirm(op==="travar"?"Confirma travar M14 (somente ações 10, 20 e 30) e remover TODAS as ações da V31, exceto as do usuário 98, em todas as empresas?":state.escopo_ativo!=="m14_v31_exc98"?"Confirma restaurar a trava anterior antes de liberar a nova trava conjunta?":"Confirma restaurar exatamente as permissões originais afetadas de M14 e V31?"))return;
-  let legacyConfirmation=null;
-  if(op==="destravar"&&state.escopo_ativo==="geral"&&sessionCount>0){
-    if(prompt("ATENÇÃO: há usuários conectados. A restauração antiga libera permissões M14 no banco. Os usuários podem precisar sair e entrar novamente no CPS. Para confirmar a exceção, digite RESTAURAR M14")!=="RESTAURAR M14")return;
-    legacyConfirmation="RESTAURAR M14";
+  let unlockConfirmation=null;
+  if(op==="destravar"&&sessionCount>0){
+    const phrase=state.escopo_ativo==="geral"?"RESTAURAR M14":"DESTRAVAR TODOS";
+    if(prompt("ATENÇÃO: há usuários conectados. As permissões originais serão restauradas no banco, mas os usuários podem precisar fechar e reabrir o CPS. Para confirmar, digite "+phrase)!==phrase)return;
+    unlockConfirmation=phrase;
   }
   setBusy(true);msg("Executando operação...");
-  try{render(await call(op,legacyConfirmation));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
+  try{render(await call(op,unlockConfirmation));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
   catch(e){state=null;msg(e.message,true);try{render(await call("status"))}catch{ /* permanece bloqueado */ }}
   finally{sessionCount=null;setBusy(false);refreshSessions()}
 });
