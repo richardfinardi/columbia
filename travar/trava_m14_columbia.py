@@ -277,7 +277,7 @@ def _execute(operation, expected_id=None):
             conn.close()
 
 def _connected_users():
-    """Consulta somente leitura. Sessao aberta no CPS nao garante conexao viva."""
+    """Consulta somente leitura. QTDE_INSTANCIA indica instancias registradas pelo CPS."""
     conn = None
     try:
         conn = get_conn()
@@ -286,29 +286,20 @@ def _connected_users():
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '10s'")
             cur.execute("""
-                WITH abertas AS (
-                    SELECT cod_empresa, cod_usuario, count(*) AS sessoes,
-                           min(data_hora_inicio) AS desde,
-                           max(data_hora_inicio) AS ultimo_inicio
-                    FROM ttempo_acesso
-                    WHERE data_hora_fim IS NULL
-                      AND data_hora_inicio IS NOT NULL
-                    GROUP BY cod_empresa, cod_usuario
-                )
-                SELECT a.cod_empresa, a.cod_usuario, u.nome, u.nome_completo,
-                       a.sessoes, a.desde, a.ultimo_inicio
-                FROM abertas a
-                LEFT JOIN csenha u
-                  ON u.cod_empresa = a.cod_empresa AND u.codigo = a.cod_usuario
-                ORDER BY a.cod_empresa, u.nome NULLS LAST, a.cod_usuario
+                SELECT cod_empresa, codigo, nome, nome_completo, cargo,
+                       qtde_instancia, dt_ult_login
+                FROM csenha
+                WHERE inativo = 0
+                  AND COALESCE(qtde_instancia, 0) > 0
+                ORDER BY nome, cod_empresa, codigo
             """)
             users = [
                 {"empresa": r[0], "codigo": r[1],
                  "usuario": str(r[2] or "").strip(),
                  "nome": str(r[3] or "").strip(),
-                 "sessoes": int(r[4]),
-                 "desde": r[5].isoformat() if r[5] else None,
-                 "ultimo_inicio": r[6].isoformat() if r[6] else None}
+                 "cargo": str(r[4] or "").strip(),
+                 "sessoes": int(r[5]),
+                 "desde": r[6].isoformat() if r[6] else None}
                 for r in cur.fetchall()
             ]
             cur.execute("SELECT clock_timestamp()")
@@ -316,12 +307,12 @@ def _connected_users():
         conn.rollback()
         return {"usuarios": users, "total_usuarios_empresa": len(users),
                 "total_sessoes": sum(u["sessoes"] for u in users),
-                "consultado_em": checked_at, "fonte": "ttempo_acesso"}
+                "consultado_em": checked_at, "fonte": "csenha.qtde_instancia"}
     except Exception:
         if conn is not None:
             conn.rollback()
-        LOG.exception("Falha ao consultar sessoes abertas no CPS")
-        raise HTTPException(503, "Nao foi possivel consultar as sessoes do CPS.")
+        LOG.exception("Falha ao consultar instancias registradas no CPS")
+        raise HTTPException(503, "Nao foi possivel consultar as instancias do CPS.")
     finally:
         if conn is not None:
             conn.close()
