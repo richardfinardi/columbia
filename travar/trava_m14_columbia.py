@@ -28,7 +28,8 @@ ORIGINS = {"https://consultoriarf.net", "https://www.consultoriarf.net"}
 _guard = threading.Lock()
 _failures = []
 ITERATIONS = 600000
-SESSION_GUARD_VERSION = 1
+SESSION_GUARD_VERSION = 2
+LEGACY_CONFIRM = 'RESTAURAR M14'
 # Qualquer instancia positiva bloqueia a operacao, inclusive conta inativa.
 CONNECTED_FILTER = "COALESCE(qtde_instancia, 0) > 0"
 
@@ -256,7 +257,7 @@ def _assert_no_connected(cur):
         )
 
 
-def _execute(operation, expected_id=None):
+def _execute(operation, expected_id=None, legacy_confirmation=None):
     conn = None
     try:
         conn = get_conn()
@@ -269,15 +270,26 @@ def _execute(operation, expected_id=None):
             cur.execute("SET LOCAL lock_timeout = '5s'")
             cur.execute("SET LOCAL statement_timeout = '30s'")
             if operation in ("travar", "destravar"):
-                # Impede atualizacoes do contador de instancias durante a transacao.
-                # Sem assumir que isto impede todo login no aplicativo CPS.
                 cur.execute("LOCK TABLE csenha IN SHARE MODE")
-                _assert_no_connected(cur)
             # A mesma trava serializa operacoes entre processos e impede escrita
             # concorrente na tabela ate o commit. Nao ha trava durante o recesso.
             cur.execute("LOCK TABLE cniveis_modulos IN SHARE ROW EXCLUSIVE MODE")
             if operation in ("travar", "destravar"):
-                _assert_no_connected(cur)
+                # Excecao estritamente limitada ao backup geral antigo de M14.
+                # Valida o ID dentro da mesma transacao, sem mudar backups.
+                legacy_override = False
+                if operation == "destravar" and legacy_confirmation == LEGACY_CONFIRM:
+                    active = _existing(cur)
+                    legacy_override = bool(active and active[6] == "geral"
+                                           and type(expected_id) is int and expected_id == active[0])
+                    if not legacy_override:
+                        raise HTTPException(409, "Excecao valida apenas para restaurar a trava geral antiga da M14.")
+                if not legacy_override:
+                    _assert_no_connected(cur)
+                else:
+                    # Ainda exige consulta funcional ao contador; nao ignora falhas.
+                    cur.execute(f"SELECT count(*) FROM csenha WHERE {CONNECTED_FILTER}")
+                    LOG.warning("Restauracao excepcional M14 id=%s; usuarios com instancias=%s", expected_id, cur.fetchone()[0])
             if operation == "travar":
                 _lock(cur)
             elif operation == "destravar":
@@ -351,5 +363,5 @@ def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
     _authenticate(request, payload)
     if payload.get("escopo") != SCOPE:
         raise HTTPException(409, "Escopo M14/V31 invalido. Atualize a pagina.")
-    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'))
+    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'), payload.get('confirmacao_legado'))
     return JSONResponse(data, headers={"Cache-Control": "no-store"})

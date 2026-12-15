@@ -6,7 +6,7 @@ $mod = Join-Path $PastaApi "trava_m14_columbia.py"
 $secret = Join-Path $PastaApi "trava_m14.secret.json"
 $tmp = "$mod.download"
 $cfg = Join-Path $PastaApi "configurar_trava_m14_temporario.py"
-$origem = "https://raw.githubusercontent.com/richardfinardi/columbia/main/travar/trava_m14_columbia.py?v=20261215-guard1"
+$origem = "https://raw.githubusercontent.com/richardfinardi/columbia/main/travar/trava_m14_columbia.py?v=20261215-guard2"
 if (!(Test-Path -LiteralPath $api)) { throw "api.py nao encontrado em $PastaApi" }
 $python = (Get-Command python.exe -ErrorAction Stop).Source
 $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
@@ -19,7 +19,7 @@ try {
     & curl.exe --fail --silent --show-error --location --max-time 45 --output $tmp $origem
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tmp)) { throw "Falha no download do modulo." }
     $conteudo = [IO.File]::ReadAllText($tmp)
-    if (!$conteudo.Contains('SCOPE = "m14_v31_exc98"') -or !$conteudo.Contains('/producao/trava-m14-v31/{operacao}') -or !$conteudo.Contains('def _unlock(') -or !$conteudo.Contains('SESSION_GUARD_VERSION = 1')) { throw "Download incorreto: nao contem a versao M14 + V31." }
+    if (!$conteudo.Contains('SCOPE = "m14_v31_exc98"') -or !$conteudo.Contains('/producao/trava-m14-v31/{operacao}') -or !$conteudo.Contains('def _unlock(') -or !$conteudo.Contains('SESSION_GUARD_VERSION = 2')) { throw "Download incorreto: nao contem a versao M14 + V31." }
     $original = [IO.File]::ReadAllText($api)
     $marca = 'app.include_router(_horas_router)'
     $inclusao = 'app.include_router(_trava_m14_router)'
@@ -38,7 +38,7 @@ try {
         try {
             & $python -m py_compile "api.py" "trava_m14_columbia.py"
             if ($LASTEXITCODE -ne 0) { throw "Erro de sintaxe Python." }
-            & $python -c "import trava_m14_columbia as m; assert m.SCOPE == 'm14_v31_exc98'; assert callable(m._connected_users); assert m.SESSION_GUARD_VERSION == 1; assert callable(m._assert_no_connected); assert 'csenha.qtde_instancia' in open(m.__file__, encoding='utf-8').read(); assert any(r.path == '/producao/trava-m14-v31/{operacao}' and 'POST' in r.methods for r in m.router.routes); print(m.__file__); print('M14 + V31 + bloqueio com CPS aberto: rotas verificadas')"
+            & $python -c "import trava_m14_columbia as m; assert m.SCOPE == 'm14_v31_exc98'; assert callable(m._connected_users); assert m.SESSION_GUARD_VERSION == 2; assert callable(m._assert_no_connected); assert 'csenha.qtde_instancia' in open(m.__file__, encoding='utf-8').read(); assert any(r.path == '/producao/trava-m14-v31/{operacao}' and 'POST' in r.methods for r in m.router.routes); print(m.__file__); print('M14 + V31 + bloqueio com CPS aberto: rotas verificadas')"
             if ($LASTEXITCODE -ne 0) { throw "Erro ao importar o router." }
             if (!(Test-Path -LiteralPath $secret)) {
                 $codigo = @'
