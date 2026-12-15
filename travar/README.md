@@ -21,7 +21,7 @@ A instalação não modifica permissões. A operação TRAVAR TODOS é manual e 
 
 ## Usuários conectados
 
-A página mostra as sessões registradas sem encerramento em TTEMPO_ACESSO, cruzando empresa e usuário com CSENHA. A consulta autenticada POST /producao/trava-m14-v31/conectados é somente leitura, sem travar CNIVEIS_MODULOS, e atualiza a cada 30 segundos. Sessões abandonadas podem permanecer abertas no histórico; o indicador não é um teste de conexão TCP. Não desconecta ninguém, nem altera as regras de travamento.
+A página consulta CSENHA com INATIVO = 0 e COALESCE(QTDE_INSTANCIA, 0) > 0. Mostra empresa, código, login, nome, cargo, quantidade de instâncias registradas e último login. A consulta autenticada POST /producao/trava-m14-v31/conectados é somente leitura, sem travar CNIVEIS_MODULOS, e atualiza a cada 30 segundos. O contador do CPS pode não refletir encerramentos inesperados; não é um teste de conexão TCP. Não desconecta ninguém, nem altera as regras de travamento.
 
 ## Conferência somente leitura
 
