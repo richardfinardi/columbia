@@ -276,13 +276,64 @@ def _execute(operation, expected_id=None):
         if conn is not None:
             conn.close()
 
+def _connected_users():
+    """Consulta somente leitura. Sessao aberta no CPS nao garante conexao viva."""
+    conn = None
+    try:
+        conn = get_conn()
+        conn.autocommit = False
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET LOCAL statement_timeout = '10s'")
+            cur.execute("""
+                WITH abertas AS (
+                    SELECT cod_empresa, cod_usuario, count(*) AS sessoes,
+                           min(data_hora_inicio) AS desde,
+                           max(data_hora_inicio) AS ultimo_inicio
+                    FROM ttempo_acesso
+                    WHERE data_hora_fim IS NULL
+                      AND data_hora_inicio IS NOT NULL
+                    GROUP BY cod_empresa, cod_usuario
+                )
+                SELECT a.cod_empresa, a.cod_usuario, u.nome, u.nome_completo,
+                       a.sessoes, a.desde, a.ultimo_inicio
+                FROM abertas a
+                LEFT JOIN csenha u
+                  ON u.cod_empresa = a.cod_empresa AND u.codigo = a.cod_usuario
+                ORDER BY a.cod_empresa, u.nome NULLS LAST, a.cod_usuario
+            """)
+            users = [
+                {"empresa": r[0], "codigo": r[1],
+                 "usuario": str(r[2] or "").strip(),
+                 "nome": str(r[3] or "").strip(),
+                 "sessoes": int(r[4]),
+                 "desde": r[5].isoformat() if r[5] else None,
+                 "ultimo_inicio": r[6].isoformat() if r[6] else None}
+                for r in cur.fetchall()
+            ]
+            cur.execute("SELECT clock_timestamp()")
+            checked_at = cur.fetchone()[0].isoformat()
+        conn.rollback()
+        return {"usuarios": users, "total_usuarios_empresa": len(users),
+                "total_sessoes": sum(u["sessoes"] for u in users),
+                "consultado_em": checked_at, "fonte": "ttempo_acesso"}
+    except Exception:
+        if conn is not None:
+            conn.rollback()
+        LOG.exception("Falha ao consultar sessoes abertas no CPS")
+        raise HTTPException(503, "Nao foi possivel consultar as sessoes do CPS.")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @router.post("/trava-m14-v31/{operacao}")
 @router.post("/producao/trava-m14-v31/{operacao}")
 def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
-    if operacao not in ("status", "travar", "destravar"):
+    if operacao not in ("status", "travar", "destravar", "conectados"):
         raise HTTPException(404, "Operacao desconhecida.")
     _authenticate(request, payload)
     if payload.get("escopo") != SCOPE:
         raise HTTPException(409, "Escopo M14/V31 invalido. Atualize a pagina.")
-    data = _execute(operacao, payload.get('trava_id'))
+    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'))
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
