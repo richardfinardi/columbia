@@ -1,31 +1,41 @@
-# Trava temporária M14 — Columbia (todos os usuários)
+# Trava temporária M14 + V31 — Columbia
 
 Portal: https://consultoriarf.net/columbia/travar/
 
-Execute `INSTALAR_TRAVA_M14.bat` na máquina onde roda a API Columbia (C:\api-dados). O instalador preserva o api.py e registra apenas o router novo, valida sintaxe/importação e gera uma senha aleatória de 20 caracteres exibida uma única vez. Guarde-a. Somente o salt e o hash PBKDF2 ficam no arquivo local trava_m14.secret.json. Reinicie o start.bat habitual.
+Execute novamente o mesmo `INSTALAR_TRAVA_M14.bat` na máquina da API Columbia (C:\api-dados). O instalador atualiza o router existente, preserva a senha de 20 caracteres, faz backup do código e valida sintaxe/importação. Reinicie o start.bat habitual.
 
-A instalação não modifica permissões do CPS. O primeiro acesso consulta apenas a situação. A operação TRAVAR é manual.
+A instalação não modifica permissões. A operação TRAVAR TODOS é manual e aplica ambas as regras na mesma transação.
 
 ## Escopo
 
-- PostgreSQL 12+; CNIVEIS_MODULOS deve ter uma linha por ação, com ACAO escalar numérica. Não foi possível conferir o schema real neste repositório.
-- Escopo geral: todas as linhas de COD_MODULO = 'M14', sem filtro de usuário ou empresa.
-- Rota exclusiva /producao/trava-m14-geral; a página recusa respostas da API antiga. Se houver piloto ativo, permite somente restaurá-lo antes de iniciar a trava geral.
-- Preserva somente as ações 10, 20 e 30 já existentes. Não concede ações a quem não as tinha.
-- Backup integral do M14 em public.rf_columbia_trava_m14, inclusive linhas preservadas e removidas, com data da operação. A conta da API precisa poder criar esta tabela/índice e inserir/remover em CNIVEIS_MODULOS.
-- TRAVAR remove somente as demais linhas. DESTRAVAR reinsere as linhas removidas e verifica a igualdade integral com o original. As operações são transacionais; falha implica rollback.
-- Não há trigger instalado na tabela do ERP. Evite editar as permissões M14 por fora durante a trava; se houver divergência, o sistema bloqueia a restauração automática e mantém o backup.
-- Se houver triggers de INSERT/DELETE ou referências com cascata, a operação é recusada para revisão técnica.
-- O CPS pode exigir fechar/reabrir o programa para recarregar permissões. Validar com um usuário de teste antes do recesso.
+- PostgreSQL 12+. Todas as empresas.
+- M14: mantém somente ações 10, 20 e 30 que já existiam, para todos os usuários (inclusive 98).
+- V31: remove todas as ações de todos os usuários diferentes de 98. A V31 do usuário 98 fica fora do escopo de backup, exclusão e restauração; não são concedidos novos acessos.
+- Nenhum outro módulo, CSENHA ou CSENMODU é alterado.
+- Rota exclusiva /producao/trava-m14-v31; a página recusa respostas da versão anterior.
+- Se houver trava antiga ativa (piloto 71 ou M14 geral), a interface permite apenas restaurá-la antes da nova trava conjunta. Não mistura backups.
+- Backup integral do escopo afetado em public.rf_columbia_trava_m14, identificado por escopo m14_v31_exc98. DESTRAVAR TODOS reinsere os registros removidos e verifica igualdade integral com o backup.
+- Operações transacionais: falhas implicam rollback conjunto. Alterações externas no escopo durante o bloqueio impedem a restauração automática; backup permanece preservado.
+- Não há trigger instalado no ERP. Se houver triggers de INSERT/DELETE ou referências com cascata existentes, a operação é recusada para revisão.
+- O CPS pode exigir novo login para recarregar permissões. Confirmar no CPS que V31 ficou indisponível aos demais usuários e que o 98 manteve suas permissões.
 
 ## Conferência somente leitura
 
 ```sql
-SELECT acao, COUNT(*) AS quantidade
+SELECT cod_empresa, cod_usuario, cod_modulo, acao, COUNT(*) AS quantidade
 FROM cniveis_modulos
-WHERE cod_modulo = 'M14'
-GROUP BY acao
-ORDER BY acao;
+WHERE cod_modulo IN ('M14', 'V31')
+GROUP BY cod_empresa, cod_usuario, cod_modulo, acao
+ORDER BY cod_empresa, cod_usuario, cod_modulo, acao;
+```
+
+Após travar, esta consulta deve retornar zero linhas:
+
+```sql
+SELECT *
+FROM cniveis_modulos
+WHERE (cod_modulo = 'M14' AND acao NOT IN (10,20,30))
+   OR (cod_modulo = 'V31' AND cod_usuario <> 98);
 ```
 
 Não execute comandos manuais de DELETE/INSERT enquanto a ferramenta estiver em uso.
