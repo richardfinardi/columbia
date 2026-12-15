@@ -6,7 +6,7 @@ $mod = Join-Path $PastaApi "trava_m14_columbia.py"
 $secret = Join-Path $PastaApi "trava_m14.secret.json"
 $tmp = "$mod.download"
 $cfg = Join-Path $PastaApi "configurar_trava_m14_temporario.py"
-$origem = "https://raw.githubusercontent.com/richardfinardi/columbia/144c383a5008bfa0ae109bdbb3b529b31742ba55/travar/trava_m14_columbia.py"
+$origem = "https://raw.githubusercontent.com/richardfinardi/columbia/034eff193167b41e849d19dc71d131f5bcf47ec0/travar/trava_m14_columbia.py"
 if (!(Test-Path -LiteralPath $api)) { throw "api.py nao encontrado em $PastaApi" }
 $python = (Get-Command python.exe -ErrorAction Stop).Source
 $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
@@ -38,7 +38,7 @@ try {
         try {
             & $python -m py_compile "api.py" "trava_m14_columbia.py"
             if ($LASTEXITCODE -ne 0) { throw "Erro de sintaxe Python." }
-            & $python -c "import trava_m14_columbia as m; assert m.SCOPE == 'm14_v31_exc98'; assert callable(m._connected_users); assert any(r.path == '/producao/trava-m14-v31/{operacao}' and 'POST' in r.methods for r in m.router.routes); print(m.__file__); print('M14 + V31 + sessoes CPS: rotas verificadas')"
+            & $python -c "import trava_m14_columbia as m; assert m.SCOPE == 'm14_v31_exc98'; assert callable(m._connected_users); assert 'csenha.qtde_instancia' in open(m.__file__, encoding='utf-8').read(); assert any(r.path == '/producao/trava-m14-v31/{operacao}' and 'POST' in r.methods for r in m.router.routes); print(m.__file__); print('M14 + V31 + instancias CSENHA: rotas verificadas')"
             if ($LASTEXITCODE -ne 0) { throw "Erro ao importar o router." }
             if (!(Test-Path -LiteralPath $secret)) {
                 $codigo = @'
