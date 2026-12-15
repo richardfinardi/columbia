@@ -11,6 +11,7 @@
 *{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:#14243d;font:15px "Segoe UI",system-ui,sans-serif}header{background:#003e7e;color:white;padding:16px 24px;display:flex;align-items:center;gap:12px}header img{width:44px;height:44px;object-fit:contain;background:white;border-radius:8px;padding:4px}header strong{font-size:15px;letter-spacing:.4px}main{max-width:590px;margin:56px auto;padding:0 18px}section{background:white;border:1px solid #dce6f2;border-radius:16px;padding:28px;box-shadow:0 5px 22px #14243d0b}h1{font-size:25px;margin:0 0 9px;letter-spacing:-.5px}p{line-height:1.55;color:#64748b;margin:0 0 20px}.tag{font-size:11px;font-weight:800;letter-spacing:1.2px;color:#155b96;text-transform:uppercase;margin-bottom:10px}label{display:block;font-weight:650;font-size:13px;margin:18px 0 7px}input,button{font:inherit}input{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:8px;letter-spacing:2px}button{width:100%;border:0;border-radius:8px;padding:13px;font-weight:700;cursor:pointer;color:white;background:#155b96;margin-top:13px}button:disabled{opacity:.45;cursor:not-allowed}.danger{background:#ad2637}.restore{background:#197049}.secondary{background:#eef3fa;color:#155b96}#status{margin:20px 0;padding:16px;border:1px solid #dce6f2;border-radius:9px;background:#f7f9fc}#state{font-weight:800;font-size:20px;color:#155b96}#state.locked{color:#ad2637}#state.open{color:#197049}.small{font-size:12px;color:#64748b;margin-top:6px;line-height:1.6}dl{display:grid;grid-template-columns:1fr auto;gap:8px;margin:16px 0 0;font-size:13px}dt{color:#64748b}dd{margin:0;font-weight:700}#message{font-size:13px;margin-top:15px;line-height:1.5;color:#155b96;overflow-wrap:anywhere}#message.error{color:#ad2637}#warn{color:#ad2637;font-size:13px;margin-top:12px;line-height:1.5}footer{text-align:center;font-size:12px;color:#64748b;margin-top:18px}[hidden]{display:none!important}@media(max-width:500px){main{margin:25px auto}section{padding:22px}}
 .rules{background:#eef4fa;border:1px solid #dce6f2;border-radius:9px;padding:14px;font-size:13px;line-height:1.5}.rules strong{display:block;color:#155b96;margin-bottom:3px}.rules div+strong{margin-top:10px}.breakdown{margin-top:14px;padding-top:12px;border-top:1px solid #dce6f2;font-size:13px;line-height:1.7}.breakdown div{display:flex;justify-content:space-between;gap:12px}.breakdown strong{text-align:right}.exempt{color:#197049}
 main{max-width:1120px}.layout{display:grid;grid-template-columns:minmax(0,540px) minmax(0,1fr);gap:18px;align-items:start}.layout:has(#sessions[hidden]){grid-template-columns:minmax(0,590px);justify-content:center}.sessions-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 15px}.sessions-head h2{font-size:19px;margin:0}.sessions-head button{width:auto;margin:0;padding:8px 10px;font-size:12px}.session-kpis{display:flex;gap:10px;margin-bottom:12px}.session-kpi{flex:1;background:#f3f7fb;border:1px solid #dce6f2;border-radius:9px;padding:12px}.session-kpi strong{display:block;font-size:25px;color:#155b96}.session-kpi span{font-size:12px;color:#64748b}.table-scroll{max-height:430px;overflow:auto;border:1px solid #dce6f2;border-radius:8px}table{border-collapse:collapse;width:100%;font-size:12px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e5ebf2;white-space:nowrap}th{position:sticky;top:0;background:#eef4fa;color:#536b88;font-weight:700;z-index:1}td:first-child{white-space:normal;min-width:145px}td small{display:block;color:#64748b;margin-top:3px}.session-error{color:#ad2637!important}#sessionSearch{letter-spacing:normal;padding:9px 10px;margin:0 0 10px;font-size:13px}#sessionInfo{margin-bottom:12px}#sessionEmpty{padding:12px;text-align:center;color:#64748b;font-size:13px}@media(max-width:850px){.layout{grid-template-columns:minmax(0,1fr)}main{max-width:650px;margin:25px auto}}
+#sessionGate{margin:12px 0 4px;padding:10px 12px;border-radius:8px;font-size:13px;font-weight:650;line-height:1.45;background:#fff1f2;color:#ad2637;border:1px solid #fecdd3}#sessionGate.ready{background:#ecfdf5;color:#197049;border-color:#bbf7d0}
 </style>
 </head>
 <body>
@@ -36,7 +37,8 @@ main{max-width:1120px}.layout{display:grid;grid-template-columns:minmax(0,540px)
 </div>
 <div id="warn" hidden></div>
 </div>
-<button id="action" type="button"></button>
+<div id="sessionGate" role="status" aria-live="polite">Aguardando verificação dos usuários conectados.</div>
+<button id="action" type="button" disabled></button>
 <button id="refresh" class="secondary" type="button">Atualizar situação</button>
 <button id="logout" class="secondary" type="button">Sair</button>
 </div>
@@ -56,9 +58,17 @@ main{max-width:1120px}.layout{display:grid;grid-template-columns:minmax(0,540px)
 const $=id=>document.getElementById(id);
 const bases=["https://columbia.consultoriarf.net/producao/trava-m14-v31","https://columbia.consultoriarf.net/trava-m14-v31"];
 let base=null,secret="",state=null,busy=false;
-let sessionRows=[],sessionTimer=null,sessionPending=false,sessionGeneration=0;
+let sessionRows=[],sessionTimer=null,sessionPending=false,sessionGeneration=0,sessionCount=null;
 function msg(text,error=false){$("message").textContent=text;$("message").className=error?"error":""}
-function setBusy(v){busy=v;for(const id of ["entrar","refresh","logout"]) $(id).disabled=v;$("action").disabled=v||!state||state.divergencia||state.formato_invalido||(!state.travado&&!state.registros_originais)}
+function syncAction(){
+  const guardOk=state?.bloqueio_sessoes===1;
+  const ready=guardOk&&sessionCount===0&&!sessionPending;
+  $("action").disabled=busy||!state||!ready||state.divergencia||state.formato_invalido||(!state.travado&&!state.registros_originais);
+  const gate=$("sessionGate");
+  gate.className=ready?"ready":"";
+  gate.textContent=state&&!guardOk?"Atualize a API: proteção de usuários conectados não confirmada.":sessionPending?"Verificando usuários conectados...":sessionCount===null?"Operação bloqueada: não foi possível confirmar que todos saíram do CPS.":sessionCount>0?"Operação bloqueada: "+sessionCount+" usuário(s) com instâncias registradas. Todos devem sair do CPS para travar ou restaurar.":"Nenhuma instância registrada. A API fará nova conferência antes de executar.";
+}
+function setBusy(v){busy=v;for(const id of ["entrar","refresh","logout"]) $(id).disabled=v;syncAction()}
 async function call(op){
   const choices=base?[base]:bases;
   for(const endpoint of choices){
@@ -69,7 +79,7 @@ async function call(op){
     const data=await res.json().catch(()=>null);
     if(!res.ok)throw Error(typeof data?.detail==="string"?data.detail:"API indisponível (HTTP "+res.status+").");
     if(op==="conectados"){
-      if(!Array.isArray(data?.usuarios)||data.fonte!=="csenha.qtde_instancia")throw Error("API de sessões não confirmada.");
+      if(!Array.isArray(data?.usuarios)||data.fonte!=="csenha.qtde_instancia"||data.bloqueio_sessoes!==1||!Number.isInteger(data.total_usuarios_empresa)||!Number.isInteger(data.total_sessoes)||data.total_usuarios_empresa!==data.usuarios.length||data.total_sessoes<0||((data.total_usuarios_empresa===0)!==(data.total_sessoes===0)))throw Error("API de sessões protegida não confirmada. Atualize a API.");
       return data;
     }
     if(typeof data?.travado!=="boolean"||data.escopo!=="m14_v31_exc98")throw Error("API M14/V31 não confirmada. Operação bloqueada.");
@@ -91,24 +101,24 @@ function paintSessions(){
 }
 async function refreshSessions(){
   if(sessionPending||!secret||!base||$("sessions").hidden)return;
-  const generation=sessionGeneration;sessionPending=true;$("reloadSessions").disabled=true;
+  const generation=sessionGeneration;sessionPending=true;$("reloadSessions").disabled=true;syncAction();
   try{
     const data=await call("conectados");
     if(generation!==sessionGeneration)return;
-    sessionRows=data.usuarios;$("userTotal").textContent=data.total_usuarios_empresa;$("sessionTotal").textContent=data.total_sessoes;
+    sessionRows=data.usuarios;sessionCount=data.total_usuarios_empresa;$("userTotal").textContent=data.total_usuarios_empresa;$("sessionTotal").textContent=data.total_sessoes;
     $("sessionInfo").className="small";$("sessionInfo").textContent="Consultado em "+sessionDate(data.consultado_em);paintSessions();
   }catch(e){
     if(generation!==sessionGeneration)return;
-    sessionRows=[];$("userTotal").textContent="—";$("sessionTotal").textContent="—";$("sessionRows").replaceChildren();$("sessionEmpty").hidden=true;
+    sessionRows=[];sessionCount=null;$("userTotal").textContent="—";$("sessionTotal").textContent="—";$("sessionRows").replaceChildren();$("sessionEmpty").hidden=true;
     $("sessionInfo").className="small session-error";$("sessionInfo").textContent="Não foi possível consultar as instâncias registradas. "+e.message;
-  }finally{if(generation===sessionGeneration){sessionPending=false;$("reloadSessions").disabled=false}}
+  }finally{if(generation===sessionGeneration){sessionPending=false;$("reloadSessions").disabled=false;syncAction()}}
 }
 function startSessions(){
   $("sessions").hidden=false;refreshSessions();
   if(!sessionTimer)sessionTimer=setInterval(refreshSessions,30000);
 }
 function stopSessions(){
-  sessionGeneration++;clearInterval(sessionTimer);sessionTimer=null;sessionPending=false;sessionRows=[];
+  sessionGeneration++;clearInterval(sessionTimer);sessionTimer=null;sessionPending=false;sessionRows=[];sessionCount=null;syncAction();
   $("sessions").hidden=true;$("reloadSessions").disabled=false;$("sessionSearch").value="";$("sessionRows").replaceChildren();$("sessionEmpty").hidden=true;$("userTotal").textContent="—";$("sessionTotal").textContent="—";$("sessionInfo").className="small";$("sessionInfo").textContent="Consultando sessões...";
 }
 $("sessionSearch").addEventListener("input",paintSessions);
@@ -130,6 +140,7 @@ function render(data){
   $("action").className=data.travado?"restore":"danger";
   $("warn").hidden=!(data.divergencia||data.formato_invalido||legacy);
   $("warn").textContent=data.divergencia?"As permissões foram alteradas fora desta ferramenta. O backup está preservado; a restauração exige conferência.":data.formato_invalido?"O formato de ACAO é incompatível. Nenhuma alteração será feita.":legacy?"Restaure a trava anterior antes de iniciar a nova trava conjunta.":"";
+  syncAction();
 }
 $("login").addEventListener("submit",async e=>{
   e.preventDefault();if(busy)return;
@@ -145,13 +156,13 @@ $("refresh").addEventListener("click",async()=>{
   finally{setBusy(false)}
 });
 $("action").addEventListener("click",async()=>{
-  if(busy||!state)return;
+  if(busy||!state||$("action").disabled)return;
   const op=state.travado?"destravar":"travar";
   if(!confirm(op==="travar"?"Confirma travar M14 (somente ações 10, 20 e 30) e remover TODAS as ações da V31, exceto as do usuário 98, em todas as empresas?":state.escopo_ativo!=="m14_v31_exc98"?"Confirma restaurar a trava anterior antes de liberar a nova trava conjunta?":"Confirma restaurar exatamente as permissões originais afetadas de M14 e V31?"))return;
   setBusy(true);msg("Executando operação...");
   try{render(await call(op));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
-  catch(e){state=null;msg(e.message,true)}
-  finally{setBusy(false)}
+  catch(e){state=null;msg(e.message,true);try{render(await call("status"))}catch{ /* permanece bloqueado */ }}
+  finally{sessionCount=null;setBusy(false);refreshSessions()}
 });
 $("logout").addEventListener("click",()=>{stopSessions();secret="";base=null;state=null;$("control").hidden=true;$("login").hidden=false;$("senha").value="";msg("");setBusy(false)});
 window.addEventListener("pagehide",()=>{stopSessions();secret="";$("senha").value=""});

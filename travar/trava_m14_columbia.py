@@ -28,6 +28,9 @@ ORIGINS = {"https://consultoriarf.net", "https://www.consultoriarf.net"}
 _guard = threading.Lock()
 _failures = []
 ITERATIONS = 600000
+SESSION_GUARD_VERSION = 1
+# Qualquer instancia positiva bloqueia a operacao, inclusive conta inativa.
+CONNECTED_FILTER = "COALESCE(qtde_instancia, 0) > 0"
 
 def _authenticate(request, payload):
     origin = request.headers.get("origin")
@@ -113,6 +116,7 @@ def _status(cur):
     cur.execute("SELECT count(*) FROM cniveis_modulos WHERE cod_modulo = 'V31' AND cod_usuario = 98")
     exception_count = int(cur.fetchone()[0])
     return {
+        "bloqueio_sessoes": SESSION_GUARD_VERSION,
         "modulos": details,
         "v31_usuario_98": exception_count,
         "escopo": SCOPE,
@@ -239,20 +243,41 @@ def _unlock(cur, expected_id):
     cur.execute(f"UPDATE {STATE} SET destravado_em = clock_timestamp() WHERE id = %s", (active[0],))
     LOG.info("M14/V31: restaurado id=%s, registros=%s", active[0], active[3])
 
+def _assert_no_connected(cur):
+    cur.execute(f"""
+        SELECT count(*), COALESCE(sum(qtde_instancia), 0)
+        FROM csenha WHERE {CONNECTED_FILTER}
+    """)
+    users, instances = cur.fetchone()
+    if users or instances:
+        raise HTTPException(
+            409,
+            f"Operacao bloqueada: {users} usuario(s) por empresa e {instances} instancia(s) registradas no CPS. Encerre todas as instancias antes de travar ou destravar."
+        )
+
+
 def _execute(operation, expected_id=None):
     conn = None
     try:
         conn = get_conn()
         conn.autocommit = False
         with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             cur.execute("SELECT current_setting('server_version_num')::int")
             if cur.fetchone()[0] < 120000:
                 raise HTTPException(409, "PostgreSQL 12 ou superior necessario para restauracao segura.")
             cur.execute("SET LOCAL lock_timeout = '5s'")
             cur.execute("SET LOCAL statement_timeout = '30s'")
+            if operation in ("travar", "destravar"):
+                # Impede atualizacoes do contador de instancias durante a transacao.
+                # Sem assumir que isto impede todo login no aplicativo CPS.
+                cur.execute("LOCK TABLE csenha IN SHARE MODE")
+                _assert_no_connected(cur)
             # A mesma trava serializa operacoes entre processos e impede escrita
             # concorrente na tabela ate o commit. Nao ha trava durante o recesso.
             cur.execute("LOCK TABLE cniveis_modulos IN SHARE ROW EXCLUSIVE MODE")
+            if operation in ("travar", "destravar"):
+                _assert_no_connected(cur)
             if operation == "travar":
                 _lock(cur)
             elif operation == "destravar":
@@ -285,12 +310,11 @@ def _connected_users():
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '10s'")
-            cur.execute("""
+            cur.execute(f"""
                 SELECT cod_empresa, codigo, nome, nome_completo, cargo,
                        qtde_instancia, dt_ult_login
                 FROM csenha
-                WHERE inativo = 0
-                  AND COALESCE(qtde_instancia, 0) > 0
+                WHERE {CONNECTED_FILTER}
                 ORDER BY nome, cod_empresa, codigo
             """)
             users = [
@@ -307,7 +331,8 @@ def _connected_users():
         conn.rollback()
         return {"usuarios": users, "total_usuarios_empresa": len(users),
                 "total_sessoes": sum(u["sessoes"] for u in users),
-                "consultado_em": checked_at, "fonte": "csenha.qtde_instancia"}
+                "consultado_em": checked_at, "fonte": "csenha.qtde_instancia",
+                "bloqueio_sessoes": SESSION_GUARD_VERSION}
     except Exception:
         if conn is not None:
             conn.rollback()

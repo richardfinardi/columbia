@@ -21,7 +21,9 @@ A instalação não modifica permissões. A operação TRAVAR TODOS é manual e 
 
 ## Usuários conectados
 
-A página consulta CSENHA com INATIVO = 0 e COALESCE(QTDE_INSTANCIA, 0) > 0. Mostra empresa, código, login, nome, cargo, quantidade de instâncias registradas e último login. A consulta autenticada POST /producao/trava-m14-v31/conectados é somente leitura, sem travar CNIVEIS_MODULOS, e atualiza a cada 30 segundos. O contador do CPS pode não refletir encerramentos inesperados; não é um teste de conexão TCP. Não desconecta ninguém, nem altera as regras de travamento.
+A página consulta CSENHA com COALESCE(QTDE_INSTANCIA, 0) > 0, inclusive contas inativas se houver contador positivo. Mostra empresa, código, login, nome, cargo, quantidade de instâncias registradas e último login. A consulta autenticada POST /producao/trava-m14-v31/conectados é somente leitura, sem travar CNIVEIS_MODULOS, e atualiza a cada 30 segundos. O contador do CPS pode não refletir encerramentos inesperados; não é um teste de conexão TCP. Não desconecta ninguém.
+
+TRAVAR, DESTRAVAR e RESTAURAR TRAVA ANTERIOR são bloqueados na tela e no backend enquanto houver qualquer contador de instância positivo, em todas as empresas, inclusive usuário 98. Se não for possível consultar, não execute a operação. O backend bloqueia temporariamente escritas em CSENHA com LOCK TABLE ... IN SHARE MODE durante a transação e confere novamente antes de alterar CNIVEIS_MODULOS. Isso não substitui um bloqueio de novos logins no ERP; mantenha todos fora do CPS até concluir as duas operações. Não zere o contador manualmente. A trava antiga pode ser restaurada pelo botão próprio quando todos saírem, antes de acionar TRAVAR TODOS.
 
 ## Conferência somente leitura
 
