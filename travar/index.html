@@ -65,17 +65,18 @@ function syncAction(){
   const canRestore=state?.travado&&["geral","m14_v31_exc98"].includes(state.escopo_ativo);
   const exception=canRestore&&sessionCount>0;
   const ready=guardOk&&sessionCount!==null&&(sessionCount===0||exception)&&!sessionPending;
-  $("action").disabled=busy||!state||!ready||state.divergencia||state.formato_invalido||(!state.travado&&!state.registros_originais);
+  const divergenciaInsegura=state?.divergencia&&!state?.divergencia_aditiva;
+  $("action").disabled=busy||!state||!ready||divergenciaInsegura||state.formato_invalido||(!state.travado&&!state.registros_originais);
   const gate=$("sessionGate");
   gate.className=ready&&!exception?"ready":"";
   gate.textContent=state&&!guardOk?"API em versão "+(state.bloqueio_sessoes??"antiga")+"; necessária versão 3. Atualize o servidor.":sessionPending?"Verificando usuários conectados...":sessionCount===null?"Operação bloqueada: não foi possível confirmar que todos saíram do CPS.":exception?"Há "+sessionCount+" usuário(s) no CPS. Destravamento permitido com confirmação expressa. Solicite novo login após restaurar.":sessionCount>0?"Operação bloqueada: "+sessionCount+" usuário(s) com instâncias registradas. Todos devem sair do CPS para esta operação.":"Nenhuma instância registrada. A API fará nova conferência antes de executar.";
 }
 function setBusy(v){busy=v;for(const id of ["entrar","refresh","logout"]) $(id).disabled=v;syncAction()}
-async function call(op,unlockConfirmation=null){
+async function call(op,unlockConfirmation=null,driftConfirmation=null){
   const choices=base?[base]:bases;
   for(const endpoint of choices){
     let res;
-    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret,escopo:'m14_v31_exc98',trava_id:state?.trava_id??null,confirmacao_desbloqueio:unlockConfirmation}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
+    try{res=await fetch(endpoint+"/"+op,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({senha:secret,escopo:'m14_v31_exc98',trava_id:state?.trava_id??null,confirmacao_desbloqueio:unlockConfirmation,confirmacao_divergencia:driftConfirmation}),cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(45000)})}
     catch{throw Error("Não foi possível comunicar com a API. Atualize a situação antes de repetir uma operação.")}
     if(res.status===404&&op==="status"&&!base&&endpoint!==choices[choices.length-1])continue;
     const data=await res.json().catch(()=>null);
@@ -141,7 +142,11 @@ function render(data){
   $("action").textContent=data.travado?(legacy?"RESTAURAR TRAVA ANTERIOR":"DESTRAVAR TODOS"):"TRAVAR TODOS";
   $("action").className=data.travado?"restore":"danger";
   $("warn").hidden=!(data.divergencia||data.formato_invalido||legacy);
-  $("warn").textContent=data.divergencia?"As permissões foram alteradas fora desta ferramenta. O backup está preservado; a restauração exige conferência.":data.formato_invalido?"O formato de ACAO é incompatível. Nenhuma alteração será feita.":legacy?"Restaure a trava anterior antes de iniciar a nova trava conjunta.":"";
+  $("warn").textContent=data.divergencia
+    ?(data.divergencia_aditiva
+      ?"Foram adicionadas "+data.registros_adicionados+" permissões fora da ferramenta. Você pode destravar preservando essas inclusões. O backup original será restaurado sem apagar as permissões acrescentadas."
+      :"Existem "+(data.registros_faltantes??"?")+" permissões originais alteradas ou removidas fora da ferramenta. A restauração automática está bloqueada para não sobrescrever alterações.")
+    :data.formato_invalido?"O formato de ACAO é incompatível. Nenhuma alteração será feita.":legacy?"Restaure a trava anterior antes de iniciar a nova trava conjunta.":"";
   syncAction();
 }
 $("login").addEventListener("submit",async e=>{
@@ -161,14 +166,18 @@ $("action").addEventListener("click",async()=>{
   if(busy||!state||$("action").disabled)return;
   const op=state.travado?"destravar":"travar";
   if(!confirm(op==="travar"?"Confirma travar M14 (somente ações 10, 20 e 30) e remover TODAS as ações da V31, exceto as do usuário 98, em todas as empresas?":state.escopo_ativo!=="m14_v31_exc98"?"Confirma restaurar a trava anterior antes de liberar a nova trava conjunta?":"Confirma restaurar exatamente as permissões originais afetadas de M14 e V31?"))return;
-  let unlockConfirmation=null;
+  let unlockConfirmation=null,driftConfirmation=null;
+  if(op==="destravar"&&state.divergencia_aditiva){
+    if(prompt("O CPS contém "+state.registros_adicionados+" permissão(ões) adicionadas fora da ferramenta. Essas permissões serão PRESERVADAS, e apenas registros faltantes do backup serão restaurados. Para confirmar, digite PRESERVAR ALTERACOES")!=="PRESERVAR ALTERACOES")return;
+    driftConfirmation="PRESERVAR ALTERACOES";
+  }
   if(op==="destravar"&&sessionCount>0){
     const phrase=state.escopo_ativo==="geral"?"RESTAURAR M14":"DESTRAVAR TODOS";
     if(prompt("ATENÇÃO: há usuários conectados. As permissões originais serão restauradas no banco, mas os usuários podem precisar fechar e reabrir o CPS. Para confirmar, digite "+phrase)!==phrase)return;
     unlockConfirmation=phrase;
   }
   setBusy(true);msg("Executando operação...");
-  try{render(await call(op,unlockConfirmation));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
+  try{render(await call(op,unlockConfirmation,driftConfirmation));msg(op==="travar"?"Trava aplicada. Backup original preservado.":"Permissões originais restauradas.")}
   catch(e){state=null;msg(e.message,true);try{render(await call("status"))}catch{ /* permanece bloqueado */ }}
   finally{sessionCount=null;setBusy(false);refreshSessions()}
 });
