@@ -94,11 +94,31 @@ def _counts(cur, scope=SCOPE):
     total, allowed, invalid = cur.fetchone()
     return int(total), int(allowed), int(invalid)
 
+def _drift_counts(cur, baseline_json, scope):
+    """Compara registros como multiconjunto, preservando duplicatas."""
+    cur.execute(f"""
+        WITH base AS (
+            SELECT rowdata FROM jsonb_array_elements(%s::jsonb) AS x(rowdata)
+        ), atual AS (
+            SELECT to_jsonb(t) AS rowdata FROM cniveis_modulos t
+            WHERE {FILTERS[scope]}
+        ), faltando AS (
+            SELECT rowdata FROM base EXCEPT ALL SELECT rowdata FROM atual
+        ), adicionados AS (
+            SELECT rowdata FROM atual EXCEPT ALL SELECT rowdata FROM base
+        )
+        SELECT (SELECT count(*) FROM faltando), (SELECT count(*) FROM adicionados)
+    """, (baseline_json,))
+    missing, added = cur.fetchone()
+    return int(missing), int(added)
+
+
 def _status(cur):
     active = _existing(cur)
     scope = active[6] if active else SCOPE
     total, allowed, invalid = _counts(cur, scope)
-    drift = bool(active and _snapshot(cur, scope) != active[4])
+    missing, added = _drift_counts(cur, active[4], scope) if active else (0, 0)
+    drift = bool(missing or added)
     # Quantidades por modulo dentro do escopo (usuario 98 excluido da V31).
     cur.execute(f"""
         SELECT cod_modulo, count(*), count(*) FILTER (WHERE NOT ({ALLOWED}))
@@ -132,6 +152,9 @@ def _status(cur):
         "acoes_fora": total - allowed,
         "formato_invalido": invalid > 0,
         "divergencia": drift,
+        "divergencia_aditiva": bool(active and added and not missing),
+        "registros_adicionados": added,
+        "registros_faltantes": missing,
     }
 
 def _create_state(cur):
@@ -195,7 +218,7 @@ def _lock(cur):
         raise HTTPException(409, "Validacao da trava falhou. Operacao revertida.")
     LOG.info("M14/V31: trava id=%s, registros removidos=%s", active[0], active[3])
 
-def _unlock(cur, expected_id):
+def _unlock(cur, expected_id, drift_confirmation=None):
     _check_write_safety(cur)
     active = _existing(cur)
     if not active:
@@ -222,8 +245,11 @@ def _unlock(cur, expected_id):
     """, (active[0], scope, scope))
     if cur.fetchone()[0]:
         raise HTTPException(409, "Backup possui registros fora do escopo original. Restauracao recusada.")
-    if _snapshot(cur, scope) != active[4]:
-        raise HTTPException(409, "As permissoes no escopo ativo foram alteradas fora da ferramenta. Backup preservado; restauracao bloqueada para nao sobrescrever alteracoes.")
+    missing, added = _drift_counts(cur, active[4], scope)
+    if missing:
+        raise HTTPException(409, f"Existem {missing} permissao(oes) originais alteradas ou removidas fora da ferramenta. Restauracao automatica bloqueada para preservar essas mudancas.")
+    if added and drift_confirmation != "PRESERVAR ALTERACOES":
+        raise HTTPException(409, f"Existem {added} permissao(oes) adicionadas fora da ferramenta. Confirme PRESERVAR ALTERACOES no portal para restaurar sem sobrescreve-las.")
     # Colunas reais da tabela, incluindo identidade; colunas geradas sao recalculadas.
     cur.execute("""
         SELECT attname FROM pg_attribute
@@ -234,14 +260,28 @@ def _unlock(cur, expected_id):
     cols = ", ".join('"' + r[0].replace('"', '""') + '"' for r in cur.fetchall())
     if not cols:
         raise HTTPException(409, "Estrutura da tabela nao reconhecida.")
+    # Restaura APENAS os registros ausentes do backup. Preserva quaisquer
+    # registros adicionados fora da ferramenta, inclusive restauracoes manuais.
+    # EXCEPT ALL preserva multiplicidade de registros sem supor PK/UNIQUE.
     cur.execute(f"""
+        WITH a_restaurar AS (
+            SELECT rowdata FROM jsonb_array_elements(
+                (SELECT removidas FROM {STATE} s WHERE id = %s
+                   AND COALESCE(to_jsonb(s)->>'escopo', 'geral') = %s)
+            ) AS x(rowdata)
+            EXCEPT ALL
+            SELECT to_jsonb(t) FROM cniveis_modulos t WHERE {FILTERS[scope]}
+        )
         INSERT INTO cniveis_modulos ({cols}) OVERRIDING SYSTEM VALUE
         SELECT {cols}
         FROM jsonb_populate_recordset(NULL::cniveis_modulos,
-             (SELECT removidas FROM {STATE} s WHERE id = %s AND COALESCE(to_jsonb(s)->>'escopo', 'geral') = %s))
+             COALESCE((SELECT jsonb_agg(rowdata) FROM a_restaurar), '[]'::jsonb))
     """, (active[0], scope))
-    if cur.rowcount != active[3] or _snapshot(cur, scope) != active[5]:
-        raise HTTPException(409, "Restauracao nao corresponde ao backup. Operacao revertida.")
+    restored = cur.rowcount
+    still_missing, final_extra = _drift_counts(cur, active[5], scope)
+    if still_missing:
+        raise HTTPException(409, "Restauracao deixou registros originais ausentes. Operacao revertida.")
+    LOG.info("M14/V31: restaurados=%s, registros externos preservados=%s", restored, final_extra)
     cur.execute(f"UPDATE {STATE} SET destravado_em = clock_timestamp() WHERE id = %s", (active[0],))
     LOG.info("M14/V31: restaurado id=%s, registros=%s", active[0], active[3])
 
@@ -258,7 +298,7 @@ def _assert_no_connected(cur):
         )
 
 
-def _execute(operation, expected_id=None, unlock_confirmation=None):
+def _execute(operation, expected_id=None, unlock_confirmation=None, drift_confirmation=None):
     conn = None
     try:
         conn = get_conn()
@@ -292,7 +332,7 @@ def _execute(operation, expected_id=None, unlock_confirmation=None):
             if operation == "travar":
                 _lock(cur)
             elif operation == "destravar":
-                _unlock(cur, expected_id)
+                _unlock(cur, expected_id, drift_confirmation)
             result = _status(cur)
         if operation == "status":
             conn.rollback()
@@ -370,5 +410,5 @@ def trava_m14(operacao: str, request: Request, payload: dict = Body(...)):
     _authenticate(request, payload)
     if payload.get("escopo") != SCOPE:
         raise HTTPException(409, "Escopo M14/V31 invalido. Atualize a pagina.")
-    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'), payload.get('confirmacao_desbloqueio'))
+    data = _connected_users() if operacao == 'conectados' else _execute(operacao, payload.get('trava_id'), payload.get('confirmacao_desbloqueio'), payload.get('confirmacao_divergencia'))
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
