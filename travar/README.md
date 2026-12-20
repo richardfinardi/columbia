@@ -15,7 +15,7 @@ A instalação não modifica permissões. A operação TRAVAR TODOS é manual e 
 - Rota exclusiva /producao/trava-m14-v31; a página recusa respostas da versão anterior.
 - Se houver trava antiga ativa (piloto 71 ou M14 geral), a interface permite apenas restaurá-la antes da nova trava conjunta. Não mistura backups.
 - Backup integral do escopo afetado em public.rf_columbia_trava_m14, identificado por escopo m14_v31_exc98. DESTRAVAR TODOS reinsere os registros removidos e verifica igualdade integral com o backup.
-- Operações transacionais: falhas implicam rollback conjunto. Alterações externas no escopo durante o bloqueio impedem a restauração automática; backup permanece preservado.
+- Operações transacionais: falhas implicam rollback conjunto. Se as alterações externas forem **apenas inclusões** e os registros esperados da trava estiverem intactos, o portal permite destravar com confirmação adicional `PRESERVAR ALTERACOES`. Nessa operação, a API restaura os registros removidos ainda ausentes do backup e mantém as inclusões externas. Se algum registro esperado tiver sido removido ou alterado externamente, a restauração automática continua bloqueada. Todas as comparações consideram multiplicidade de linhas (`EXCEPT ALL`) e ocorrem novamente dentro da transação. O backup original permanece preservado.
 - Não há trigger instalado no ERP. Se houver triggers de INSERT/DELETE ou referências com cascata existentes, a operação é recusada para revisão.
 - O CPS pode exigir novo login para recarregar permissões. Confirmar no CPS que V31 ficou indisponível aos demais usuários e que o 98 manteve suas permissões.
 
